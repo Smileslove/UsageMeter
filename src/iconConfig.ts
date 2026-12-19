@@ -94,7 +94,7 @@ export const SOURCE_ICON_CATEGORIES: { labelKey: string; icons: string[] }[] = [
   {
     labelKey: 'sources.iconCategory.tools',
     icons: [
-      'claudecode', 'cursor', 'opencode', 'codex', 'copilot',
+      'claudecode', 'cursor', 'opencode', 'codex', 'copilot', 'antigravity',
       'windsurf', 'v0', 'lovable', 'replit', 'cline', 'roocode',
       'codeflicker', 'trae', 'junie', 'kilocode', 'qoder',
       'comfyui', 'langchain', 'llamaindex', 'gradio', 'dify',
@@ -214,6 +214,7 @@ export const TOOL_LOBE_ICONS: Record<string, string> = {
   qoder_work_cn: 'qoderwork-cn',
   reasonix: 'reasonix',
   gemini: 'geminicli',
+  antigravity: 'antigravity',
   hermes: 'hermesagent',
   pi: 'pi',
 }

@@ -1109,6 +1109,8 @@ const messages = {
       localScanQoderWorkCnPath: 'Electron 日志：macOS ~/Library/Application Support/QoderWork CN、Windows %APPDATA%/QoderWork CN、Linux ~/.config/QoderWork CN；CLI：~/.qoderworkcn/projects/*/*.jsonl',
       localScanGemini: 'Gemini CLI',
       localScanGeminiPath: '~/.gemini/tmp/*/chats/session-*.json',
+      localScanAntigravity: 'Antigravity',
+      localScanAntigravityPath: '~/.gemini/antigravity{,-insiders,-cli,-acp}/{conversations/*.db,brain/*/transcript_full.jsonl}',
       localScanCopilot: 'GitHub Copilot',
       localScanCopilotPath: '~/.copilot/session-state/*/events.jsonl',
       localScanHermes: 'Hermes Agent',
@@ -1519,6 +1521,7 @@ const messages = {
       expandVariants: '展开变体',
       collapseVariants: '收起',
       ranking: '工具排行',
+      antigravity: 'Antigravity',
       hermes: 'Hermes Agent',
       pi: 'Pi Agent',
       deepseek_harness: 'DeepSeek Harness',
@@ -1755,7 +1758,7 @@ const messages = {
       avgPace: '近7日均速 {value}/h',
       walletMetric: '钱包余额',
       sourceSection: '已配置来源',
-      tool: { claudeCode: 'Claude Code', codex: 'Codex', hermes: 'Hermes Agent', opencode: 'OpenCode', qoderIde: 'Qoder', qoderIdeCn: 'Qoder IDE CN', qoderCli: 'Qoder CLI', qoderWork: 'Qoder Work', qoderWorkCn: 'Qoder Work CN' }
+      tool: { claudeCode: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', hermes: 'Hermes Agent', opencode: 'OpenCode', qoderIde: 'Qoder', qoderIdeCn: 'Qoder IDE CN', qoderCli: 'Qoder CLI', qoderWork: 'Qoder Work', qoderWorkCn: 'Qoder Work CN' }
     }
   },
   'zh-TW': {
@@ -2751,6 +2754,8 @@ const messages = {
       localScanQoderWorkCnPath: 'Electron 日誌：macOS ~/Library/Application Support/QoderWork CN、Windows %APPDATA%/QoderWork CN、Linux ~/.config/QoderWork CN；CLI：~/.qoderworkcn/projects/*/*.jsonl',
       localScanGemini: 'Gemini CLI',
       localScanGeminiPath: '~/.gemini/tmp/*/chats/session-*.json',
+      localScanAntigravity: 'Antigravity',
+      localScanAntigravityPath: '~/.gemini/antigravity{,-insiders,-cli,-acp}/{conversations/*.db,brain/*/transcript_full.jsonl}',
       localScanCopilot: 'GitHub Copilot',
       localScanCopilotPath: '~/.copilot/session-state/*/events.jsonl',
       localScanHermes: 'Hermes Agent',
@@ -3160,6 +3165,7 @@ const messages = {
       expandVariants: '展開變體',
       collapseVariants: '收起',
       ranking: '工具排行',
+      antigravity: 'Antigravity',
       hermes: 'Hermes Agent',
       pi: 'Pi Agent',
       deepseek_harness: 'DeepSeek Harness',
@@ -3396,7 +3402,7 @@ const messages = {
       avgPace: '近7日均速 {value}/h',
       walletMetric: '錢包餘額',
       sourceSection: '已配置來源',
-      tool: { claudeCode: 'Claude Code', codex: 'Codex', hermes: 'Hermes Agent', opencode: 'OpenCode', qoderIde: 'Qoder', qoderIdeCn: 'Qoder IDE CN', qoderCli: 'Qoder CLI', qoderWork: 'Qoder Work', qoderWorkCn: 'Qoder Work CN' }
+      tool: { claudeCode: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', hermes: 'Hermes Agent', opencode: 'OpenCode', qoderIde: 'Qoder', qoderIdeCn: 'Qoder IDE CN', qoderCli: 'Qoder CLI', qoderWork: 'Qoder Work', qoderWorkCn: 'Qoder Work CN' }
     }
   },
   'en-US': {
@@ -4392,6 +4398,8 @@ const messages = {
       localScanQoderWorkCnPath: 'Electron logs: macOS ~/Library/Application Support/QoderWork CN, Windows %APPDATA%/QoderWork CN, Linux ~/.config/QoderWork CN; CLI: ~/.qoderworkcn/projects/*/*.jsonl',
       localScanGemini: 'Gemini CLI',
       localScanGeminiPath: '~/.gemini/tmp/*/chats/session-*.json',
+      localScanAntigravity: 'Antigravity',
+      localScanAntigravityPath: '~/.gemini/antigravity{,-insiders,-cli,-acp}/{conversations/*.db,brain/*/transcript_full.jsonl}',
       localScanCopilot: 'GitHub Copilot',
       localScanCopilotPath: '~/.copilot/session-state/*/events.jsonl',
       localScanHermes: 'Hermes Agent',
@@ -4801,6 +4809,7 @@ const messages = {
       expandVariants: 'Expand variants',
       collapseVariants: 'Collapse',
       ranking: 'Tool Ranking',
+      antigravity: 'Antigravity',
       hermes: 'Hermes Agent',
       pi: 'Pi Agent',
       deepseek_harness: 'DeepSeek Harness',
@@ -5037,7 +5046,7 @@ const messages = {
       avgPace: '7d avg {value}/h',
       walletMetric: 'Wallet balance',
       sourceSection: 'Configured sources',
-      tool: { claudeCode: 'Claude Code', codex: 'Codex', hermes: 'Hermes Agent', opencode: 'OpenCode', qoderIde: 'Qoder', qoderIdeCn: 'Qoder IDE CN', qoderCli: 'Qoder CLI', qoderWork: 'Qoder Work', qoderWorkCn: 'Qoder Work CN' }
+      tool: { claudeCode: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', hermes: 'Hermes Agent', opencode: 'OpenCode', qoderIde: 'Qoder', qoderIdeCn: 'Qoder IDE CN', qoderCli: 'Qoder CLI', qoderWork: 'Qoder Work', qoderWorkCn: 'Qoder Work CN' }
     }
   }
 } satisfies Record<AppLocale, TranslationNode>

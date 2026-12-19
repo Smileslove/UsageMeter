@@ -37,6 +37,7 @@ const createDefaultClientTools = (): ClientToolSettings => ({
     { id: 'qoder_ide', tool: 'qoder_ide', displayName: 'Qoder IDE', pathPrefix: 'qoder', enabled: false, autoDetected: false, firstSeenMs: 0, lastSeenMs: 0, icon: 'qoder' },
     { id: 'reasonix', tool: 'reasonix', displayName: 'Reasonix', pathPrefix: 'reasonix', enabled: false, autoDetected: false, firstSeenMs: 0, lastSeenMs: 0, icon: 'reasonix' },
     { id: 'gemini', tool: 'gemini', displayName: 'Gemini CLI', pathPrefix: 'gemini', enabled: false, autoDetected: false, firstSeenMs: 0, lastSeenMs: 0, icon: 'geminicli' },
+    { id: 'antigravity', tool: 'antigravity', displayName: 'Antigravity', pathPrefix: 'antigravity', enabled: false, autoDetected: false, firstSeenMs: 0, lastSeenMs: 0, icon: 'antigravity' },
     { id: 'copilot', tool: 'copilot', displayName: 'GitHub Copilot CLI', pathPrefix: 'copilot', enabled: false, autoDetected: false, firstSeenMs: 0, lastSeenMs: 0, icon: 'copilot' }
   ],
   activeToolFilter: null

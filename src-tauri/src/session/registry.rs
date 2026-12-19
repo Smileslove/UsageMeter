@@ -1,5 +1,6 @@
 //! 本地会话 source 注册与调度层
 
+use super::antigravity_reader::AntigravitySource;
 use super::claude_reader::ClaudeSource;
 use super::codex_reader::CodexSource;
 use super::copilot_cli_reader::CopilotCliSource;
@@ -35,8 +36,9 @@ static QODER_WORK_CN_SOURCE: QoderWorkSource = QoderWorkSource::new(
     ".qoderworkcn",
 );
 static GEMINI_SOURCE: GeminiSource = GeminiSource;
+static ANTIGRAVITY_SOURCE: AntigravitySource = AntigravitySource;
 
-pub fn all_sources() -> [&'static dyn SessionSource; 14] {
+pub fn all_sources() -> [&'static dyn SessionSource; 15] {
     [
         &CLAUDE_SOURCE,
         &COPILOT_CLI_SOURCE,
@@ -51,11 +53,12 @@ pub fn all_sources() -> [&'static dyn SessionSource; 14] {
         &QODER_WORK_SOURCE,
         &QODER_WORK_CN_SOURCE,
         &GEMINI_SOURCE,
+        &ANTIGRAVITY_SOURCE,
         &HERMES_SOURCE,
     ]
 }
 
-pub fn file_backed_sources() -> [&'static dyn SessionSource; 8] {
+pub fn file_backed_sources() -> [&'static dyn SessionSource; 9] {
     [
         &CLAUDE_SOURCE,
         &COPILOT_CLI_SOURCE,
@@ -65,6 +68,7 @@ pub fn file_backed_sources() -> [&'static dyn SessionSource; 8] {
         &PI_SOURCE,
         &QODER_CLI_SOURCE,
         &GEMINI_SOURCE,
+        &ANTIGRAVITY_SOURCE,
     ]
 }
 

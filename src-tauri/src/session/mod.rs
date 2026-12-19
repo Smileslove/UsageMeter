@@ -2,6 +2,7 @@
 //!
 //! 本模块提供扫描和提取本地会话数据的功能。
 
+mod antigravity_reader;
 mod claude_reader;
 pub(crate) mod codex_reader;
 pub(crate) mod constants;

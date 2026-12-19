@@ -571,6 +571,18 @@ pub fn default_client_tool_profiles() -> Vec<ClientToolProfile> {
             icon: Some("hermesagent".to_string()),
         },
         ClientToolProfile {
+            id: "antigravity".to_string(),
+            tool: "antigravity".to_string(),
+            display_name: Some("Antigravity".to_string()),
+            path_prefix: "antigravity".to_string(),
+            target_base_url: None,
+            enabled: false,
+            auto_detected: false,
+            first_seen_ms: now,
+            last_seen_ms: now,
+            icon: Some("antigravity".to_string()),
+        },
+        ClientToolProfile {
             id: "copilot".to_string(),
             tool: "copilot".to_string(),
             display_name: Some("GitHub Copilot CLI".to_string()),

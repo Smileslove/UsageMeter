@@ -81,6 +81,7 @@ Support varies by capability; local usage does not imply proxy takeover or an of
 | Claude Code | Yes | Yes; cc-switch coexistence protection | Claude OAuth |
 | Codex CLI | Yes | Yes; cc-switch coexistence protection | ChatGPT OAuth |
 | Gemini CLI | Yes | Yes; environment-based configuration | Google OAuth |
+| Antigravity (App / CLI / ACP) | Yes; read-only conversation DB & transcript parsing with exact TTFT and speed | — | — |
 | OpenCode | Yes; JSON/SQLite schema compatibility | Yes; global configuration routes | — |
 | Pi Agent | Yes | Yes; multi-provider `models.json` routes | — |
 | OpenClaw | Yes | — | — |

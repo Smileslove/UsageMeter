@@ -275,6 +275,7 @@ const officialRows = computed(() => {
 const TOOL_LABEL_KEYS: Record<string, string> = {
   'claude-code': 'survival.tool.claudeCode',
   codex: 'survival.tool.codex',
+  antigravity: 'survival.tool.antigravity',
   hermes: 'survival.tool.hermes',
   opencode: 'survival.tool.opencode',
 }

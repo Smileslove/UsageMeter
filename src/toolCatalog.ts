@@ -14,6 +14,7 @@ export const TOOL_CATALOG: readonly ToolDescriptor[] = [
   { id: 'opencode', pathPrefix: 'opencode', hasLocalSessions: true, supportsProxy: true },
   { id: 'reasonix', pathPrefix: 'reasonix', hasLocalSessions: false, supportsProxy: true },
   { id: 'gemini', pathPrefix: 'gemini', hasLocalSessions: true, supportsProxy: true },
+  { id: 'antigravity', pathPrefix: 'antigravity', hasLocalSessions: true, supportsProxy: false },
   { id: 'hermes', pathPrefix: 'hermes', hasLocalSessions: true, supportsProxy: false },
   { id: 'pi', pathPrefix: 'pi', hasLocalSessions: true, supportsProxy: true },
   { id: 'copilot', pathPrefix: 'copilot', hasLocalSessions: true, supportsProxy: false },
