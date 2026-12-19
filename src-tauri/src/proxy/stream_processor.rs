@@ -171,6 +171,32 @@ impl Drop for SseUsageFinishGuard {
 /// - `output_tokens`: 从 `message_delta` 获取（最终累积值）
 /// - `cache_create_tokens`: `message_delta` 有则用其值，否则保留 `message_start` 的值
 /// - `cache_read_tokens`: `message_delta` 有则用其值，否则保留 `message_start` 的值
+fn extract_anthropic_cache_create_tokens(usage: &Value) -> Option<u64> {
+    let direct = usage
+        .get("cache_creation_input_tokens")
+        .and_then(|v| v.as_u64());
+    let breakdown = usage
+        .get("cache_creation")
+        .and_then(|v| v.as_object())
+        .map(|obj| {
+            let e5m = obj
+                .get("ephemeral_5m_input_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let e1h = obj
+                .get("ephemeral_1h_input_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            e5m.saturating_add(e1h)
+        });
+    match (direct, breakdown) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 fn parse_usage_from_events(events: &[Value]) -> Option<UsageData> {
     let mut usage = UsageData::default();
 
@@ -197,20 +223,22 @@ fn parse_usage_from_events(events: &[Value]) -> Option<UsageData> {
                                 .get("cache_read_input_tokens")
                                 .and_then(|v| v.as_u64())
                                 .unwrap_or(0);
-                            usage.cache_create_tokens = msg_usage
-                                .get("cache_creation_input_tokens")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0);
+                            usage.cache_create_tokens =
+                                extract_anthropic_cache_create_tokens(msg_usage).unwrap_or(0);
                         }
                     }
                 }
                 "message_delta" => {
-                    // 最终 usage 数据（累积值，最精确）
+                    // 最终 usage 数据（累积值，最精确）；部分兼容中继在 message_delta 中
+                    // 会回传 0 占位，避免用 0 覆盖 message_start 已经给出的非零值。
                     if let Some(delta_usage) = event.get("usage") {
-                        usage.input_tokens = delta_usage
+                        if let Some(input_tokens) = delta_usage
                             .get("input_tokens")
                             .and_then(|v| v.as_u64())
-                            .unwrap_or(usage.input_tokens);
+                            .filter(|&v| v > 0 || usage.input_tokens == 0)
+                        {
+                            usage.input_tokens = input_tokens;
+                        }
                         if let Some(output_tokens) = delta_usage
                             .get("output_tokens")
                             .and_then(|value| value.as_u64())
@@ -218,15 +246,19 @@ fn parse_usage_from_events(events: &[Value]) -> Option<UsageData> {
                             usage.output_tokens = output_tokens;
                             usage.has_final_usage = true;
                         }
-                        // 缓存字段在 message_delta 中也是累积值，覆盖 message_start 的初始值
-                        usage.cache_create_tokens = delta_usage
-                            .get("cache_creation_input_tokens")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(usage.cache_create_tokens);
-                        usage.cache_read_tokens = delta_usage
+                        if let Some(cache_create) =
+                            extract_anthropic_cache_create_tokens(delta_usage)
+                                .filter(|&v| v > 0 || usage.cache_create_tokens == 0)
+                        {
+                            usage.cache_create_tokens = cache_create;
+                        }
+                        if let Some(cache_read) = delta_usage
                             .get("cache_read_input_tokens")
                             .and_then(|v| v.as_u64())
-                            .unwrap_or(usage.cache_read_tokens);
+                            .filter(|&v| v > 0 || usage.cache_read_tokens == 0)
+                        {
+                            usage.cache_read_tokens = cache_read;
+                        }
                     }
                 }
                 _ => {}
@@ -747,5 +779,42 @@ mod tests {
             "type": "content_block_delta",
             "delta": {"type": "thinking_delta", "thinking": "reasoning"}
         })));
+    }
+
+    #[test]
+    fn anthropic_stream_supports_ephemeral_cache_creation_and_preserves_nonzero_start_usage() {
+        let usage = parse_usage_from_events(&[
+            serde_json::json!({
+                "type": "message_start",
+                "message": {
+                    "id": "msg_cache",
+                    "model": "claude-opus-4-6",
+                    "usage": {
+                        "input_tokens": 120,
+                        "cache_read_input_tokens": 80,
+                        "cache_creation": {
+                            "ephemeral_5m_input_tokens": 60,
+                            "ephemeral_1h_input_tokens": 40
+                        }
+                    }
+                }
+            }),
+            serde_json::json!({
+                "type": "message_delta",
+                "usage": {
+                    "input_tokens": 0,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                    "output_tokens": 55
+                }
+            }),
+        ])
+        .expect("usage should parse");
+
+        assert_eq!(usage.input_tokens, 120);
+        assert_eq!(usage.cache_read_tokens, 80);
+        assert_eq!(usage.cache_create_tokens, 100);
+        assert_eq!(usage.output_tokens, 55);
+        assert!(usage.has_final_usage);
     }
 }

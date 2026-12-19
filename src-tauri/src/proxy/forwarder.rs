@@ -466,10 +466,26 @@ fn parse_anthropic_non_stream_usage(json: serde_json::Value) -> Option<Anthropic
     let usage = json.get("usage")?;
     let input_tokens = usage.get("input_tokens")?.as_u64()?;
     let output_tokens = usage.get("output_tokens")?.as_u64()?;
-    let cache_create_tokens = usage
+    let direct_cache_create = usage
         .get("cache_creation_input_tokens")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
+    let breakdown_cache_create = usage
+        .get("cache_creation")
+        .and_then(|v| v.as_object())
+        .map(|obj| {
+            let e5m = obj
+                .get("ephemeral_5m_input_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let e1h = obj
+                .get("ephemeral_1h_input_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            e5m.saturating_add(e1h)
+        })
+        .unwrap_or(0);
+    let cache_create_tokens = direct_cache_create.max(breakdown_cache_create);
     let cache_read_tokens = usage
         .get("cache_read_input_tokens")
         .and_then(|v| v.as_u64())

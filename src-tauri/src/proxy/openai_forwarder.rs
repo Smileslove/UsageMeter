@@ -723,7 +723,9 @@ fn first_token_candidate(value: &Value) -> bool {
         match event_type {
             "response.output_text.delta"
             | "response.function_call_arguments.delta"
-            | "response.reasoning.delta" => {
+            | "response.reasoning.delta"
+            | "response.reasoning_text.delta"
+            | "response.reasoning_summary_text.delta" => {
                 return non_empty_json_string(value.get("delta"));
             }
             "response.output_item.added"
@@ -855,7 +857,10 @@ fn ensure_stream_usage_option(value: &mut Value) {
 }
 
 fn parse_openai_stream_usage_event(event: &Value) -> Option<OpenAiUsage> {
-    if event.get("type").and_then(|v| v.as_str()) == Some("response.completed") {
+    if matches!(
+        event.get("type").and_then(|v| v.as_str()),
+        Some("response.completed" | "response.incomplete" | "response.failed")
+    ) {
         return event.get("response").and_then(parse_openai_usage);
     }
 
@@ -870,9 +875,12 @@ fn parse_openai_stream_usage_event(event: &Value) -> Option<OpenAiUsage> {
 
 #[cfg(test)]
 fn parse_openai_stream_usage(events: &[Value]) -> Option<OpenAiUsage> {
-    // 阶段 1: Codex Responses API — 按 type == "response.completed" 显式查找
-    for event in events {
-        if event.get("type").and_then(|v| v.as_str()) == Some("response.completed") {
+    // 阶段 1: Codex Responses API — 按 terminal event 显式查找
+    for event in events.iter().rev() {
+        if matches!(
+            event.get("type").and_then(|v| v.as_str()),
+            Some("response.completed" | "response.incomplete" | "response.failed")
+        ) {
             if let Some(response) = event.get("response") {
                 if let Some(usage) = parse_openai_usage(response) {
                     return Some(usage);
@@ -946,13 +954,27 @@ fn parse_openai_usage(value: &Value) -> Option<OpenAiUsage> {
     let cache_miss_tokens = usage
         .get("prompt_cache_miss_tokens")
         .and_then(|v| v.as_u64());
-    let cache_create_tokens = token_details
-        .and_then(|details| details.get("cache_creation"))
-        .and_then(|cc| cc.get("cache_creation_input_tokens"))
+    let cache_create_tokens = usage
+        .get("cache_write_input_tokens")
+        .or_else(|| usage.get("cache_creation_input_tokens"))
         .and_then(|v| v.as_u64())
+        .or_else(|| {
+            token_details
+                .and_then(|details| {
+                    details
+                        .get("cache_write_tokens")
+                        .or_else(|| {
+                            details
+                                .get("cache_creation")
+                                .and_then(|cc| cc.get("cache_creation_input_tokens"))
+                        })
+                })
+                .and_then(|v| v.as_u64())
+        })
         .unwrap_or(0);
     let reasoning_tokens = usage
         .get("output_tokens_details")
+        .or_else(|| usage.get("completion_tokens_details"))
         .and_then(|details| details.get("reasoning_tokens"))
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
@@ -1036,6 +1058,52 @@ mod tests {
         assert_eq!(usage.cache_read_tokens, 700);
         assert_eq!(usage.output_tokens, 120);
         assert_eq!(usage.reasoning_tokens, 80);
+    }
+
+    #[test]
+    fn parses_chat_completion_reasoning_and_responses_incomplete_events() {
+        let chat = serde_json::json!({
+            "id": "chatcmpl_reason",
+            "model": "gpt-5.4",
+            "usage": {
+                "prompt_tokens": 200,
+                "completion_tokens": 90,
+                "prompt_tokens_details": { "cached_tokens": 50 },
+                "completion_tokens_details": { "reasoning_tokens": 40 },
+                "cache_write_input_tokens": 25
+            }
+        });
+        let parsed = parse_openai_usage(&chat).unwrap();
+        assert_eq!(parsed.input_tokens, 150);
+        assert_eq!(parsed.cache_read_tokens, 50);
+        assert_eq!(parsed.cache_create_tokens, 25);
+        assert_eq!(parsed.output_tokens, 90);
+        assert_eq!(parsed.reasoning_tokens, 40);
+
+        let incomplete = serde_json::json!({
+            "type": "response.incomplete",
+            "response": {
+                "id": "resp_inc",
+                "model": "gpt-5.4-codex",
+                "usage": {
+                    "input_tokens": 500,
+                    "output_tokens": 100,
+                    "input_tokens_details": { "cached_tokens": 200 },
+                    "output_tokens_details": { "reasoning_tokens": 60 }
+                }
+            }
+        });
+        let inc_usage = parse_openai_stream_usage_event(&incomplete).unwrap();
+        assert_eq!(inc_usage.message_id, "resp_inc");
+        assert_eq!(inc_usage.input_tokens, 300);
+        assert_eq!(inc_usage.cache_read_tokens, 200);
+        assert_eq!(inc_usage.output_tokens, 100);
+        assert_eq!(inc_usage.reasoning_tokens, 60);
+
+        assert!(first_token_candidate(&serde_json::json!({
+            "type": "response.reasoning_summary_text.delta",
+            "delta": "Thinking..."
+        })));
     }
 
     #[test]
