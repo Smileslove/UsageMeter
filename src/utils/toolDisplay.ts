@@ -4,6 +4,8 @@ import { getFamilyForTool, getFamilyHead, getVariantLabel } from '../toolFamilie
 
 const FALLBACK_TOOL_NAMES: Record<string, string> = {
   antigravity: 'Antigravity',
+  cursor: 'Cursor',
+  cline: 'Cline / Roo Code',
   copilot: 'GitHub Copilot CLI',
   pi: 'Pi Agent',
 }

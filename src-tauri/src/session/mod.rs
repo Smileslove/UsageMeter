@@ -4,9 +4,11 @@
 
 mod antigravity_reader;
 mod claude_reader;
+mod cline_reader;
 pub(crate) mod codex_reader;
 pub(crate) mod constants;
 mod copilot_cli_reader;
+mod cursor_reader;
 pub(crate) mod deepseek_harness_attribution;
 pub(crate) mod deepseek_harness_reader;
 mod gemini_reader;

@@ -82,6 +82,8 @@ Support varies by capability; local usage does not imply proxy takeover or an of
 | Codex CLI | Yes | Yes; cc-switch coexistence protection | ChatGPT OAuth |
 | Gemini CLI | Yes | Yes; environment-based configuration | Google OAuth |
 | Antigravity (App / CLI / ACP) | Yes; read-only conversation DB & transcript parsing with exact TTFT and speed | — | — |
+| Cursor | Yes; read-only `state.vscdb` composer & local token parsing | — | — |
+| Cline / Roo Code / Kilo Code | Yes; CLI v3 sessions & IDE extension task logs | — | — |
 | OpenCode | Yes; JSON/SQLite schema compatibility | Yes; global configuration routes | — |
 | Pi Agent | Yes | Yes; multi-provider `models.json` routes | — |
 | OpenClaw | Yes | — | — |

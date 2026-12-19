@@ -38,6 +38,8 @@ const createDefaultClientTools = (): ClientToolSettings => ({
     { id: 'reasonix', tool: 'reasonix', displayName: 'Reasonix', pathPrefix: 'reasonix', enabled: false, autoDetected: false, firstSeenMs: 0, lastSeenMs: 0, icon: 'reasonix' },
     { id: 'gemini', tool: 'gemini', displayName: 'Gemini CLI', pathPrefix: 'gemini', enabled: false, autoDetected: false, firstSeenMs: 0, lastSeenMs: 0, icon: 'geminicli' },
     { id: 'antigravity', tool: 'antigravity', displayName: 'Antigravity', pathPrefix: 'antigravity', enabled: false, autoDetected: false, firstSeenMs: 0, lastSeenMs: 0, icon: 'antigravity' },
+    { id: 'cursor', tool: 'cursor', displayName: 'Cursor', pathPrefix: 'cursor', enabled: false, autoDetected: false, firstSeenMs: 0, lastSeenMs: 0, icon: 'cursor' },
+    { id: 'cline', tool: 'cline', displayName: 'Cline / Roo Code', pathPrefix: 'cline', enabled: false, autoDetected: false, firstSeenMs: 0, lastSeenMs: 0, icon: 'cline' },
     { id: 'copilot', tool: 'copilot', displayName: 'GitHub Copilot CLI', pathPrefix: 'copilot', enabled: false, autoDetected: false, firstSeenMs: 0, lastSeenMs: 0, icon: 'copilot' }
   ],
   activeToolFilter: null

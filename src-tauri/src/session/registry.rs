@@ -2,8 +2,10 @@
 
 use super::antigravity_reader::AntigravitySource;
 use super::claude_reader::ClaudeSource;
+use super::cline_reader::ClineSource;
 use super::codex_reader::CodexSource;
 use super::copilot_cli_reader::CopilotCliSource;
+use super::cursor_reader::CursorSource;
 use super::deepseek_harness_reader::DeepSeekHarnessSource;
 use super::gemini_reader::GeminiSource;
 use super::hermes_reader::HERMES_SOURCE;
@@ -37,8 +39,10 @@ static QODER_WORK_CN_SOURCE: QoderWorkSource = QoderWorkSource::new(
 );
 static GEMINI_SOURCE: GeminiSource = GeminiSource;
 static ANTIGRAVITY_SOURCE: AntigravitySource = AntigravitySource;
+static CURSOR_SOURCE: CursorSource = CursorSource;
+static CLINE_SOURCE: ClineSource = ClineSource;
 
-pub fn all_sources() -> [&'static dyn SessionSource; 15] {
+pub fn all_sources() -> [&'static dyn SessionSource; 17] {
     [
         &CLAUDE_SOURCE,
         &COPILOT_CLI_SOURCE,
@@ -54,11 +58,13 @@ pub fn all_sources() -> [&'static dyn SessionSource; 15] {
         &QODER_WORK_CN_SOURCE,
         &GEMINI_SOURCE,
         &ANTIGRAVITY_SOURCE,
+        &CURSOR_SOURCE,
+        &CLINE_SOURCE,
         &HERMES_SOURCE,
     ]
 }
 
-pub fn file_backed_sources() -> [&'static dyn SessionSource; 9] {
+pub fn file_backed_sources() -> [&'static dyn SessionSource; 11] {
     [
         &CLAUDE_SOURCE,
         &COPILOT_CLI_SOURCE,
@@ -69,6 +75,8 @@ pub fn file_backed_sources() -> [&'static dyn SessionSource; 9] {
         &QODER_CLI_SOURCE,
         &GEMINI_SOURCE,
         &ANTIGRAVITY_SOURCE,
+        &CURSOR_SOURCE,
+        &CLINE_SOURCE,
     ]
 }
 

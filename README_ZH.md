@@ -82,6 +82,8 @@ UsageMeter 是一款本地优先的桌面与菜单栏应用，用来集中查看
 | Codex CLI | 支持 | 支持；保留 cc-switch 共存保护 | ChatGPT OAuth |
 | Gemini CLI | 支持 | 支持；基于环境变量配置 | Google OAuth |
 | Antigravity (App / CLI / ACP) | 支持；只读解析会话 DB 与 transcript，含精确首字与速率 | — | — |
+| Cursor | 支持；只读解析 `state.vscdb` 会话与本地 token 记录 | — | — |
+| Cline / Roo Code / Kilo Code | 支持；兼容 CLI v3 与 VS Code / Cursor 等 IDE 扩展任务日志 | — | — |
 | OpenCode | 支持；兼容 JSON/SQLite schema | 支持；全局配置路由 | — |
 | Pi Agent | 支持 | 支持；多 Provider `models.json` 路由 | — |
 | OpenClaw | 支持 | — | — |

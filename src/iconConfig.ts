@@ -215,6 +215,7 @@ export const TOOL_LOBE_ICONS: Record<string, string> = {
   reasonix: 'reasonix',
   gemini: 'geminicli',
   antigravity: 'antigravity',
+  cline: 'cline',
   hermes: 'hermesagent',
   pi: 'pi',
 }

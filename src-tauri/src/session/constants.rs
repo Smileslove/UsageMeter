@@ -14,3 +14,5 @@ pub const TOOL_QODER_WORK_CN: &str = "qoder_work_cn";
 pub const TOOL_COPILOT: &str = "copilot";
 pub const TOOL_PI: &str = "pi";
 pub const TOOL_ANTIGRAVITY: &str = "antigravity";
+pub const TOOL_CURSOR: &str = "cursor";
+pub const TOOL_CLINE: &str = "cline";
