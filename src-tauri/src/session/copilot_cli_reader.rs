@@ -13,8 +13,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
+
+type ProducerCacheEntry = (u64, i64, Option<String>);
+static COPILOT_PRODUCER_CACHE: OnceLock<Mutex<HashMap<PathBuf, ProducerCacheEntry>>> =
+    OnceLock::new();
 
 const COPILOT_CLI_SOURCE_KIND: &str = "copilot_cli_session";
 
@@ -159,21 +164,59 @@ fn is_copilot_cli_producer(producer: &str) -> bool {
 }
 
 fn read_copilot_session_producer(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    let size = meta.len();
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0);
+
+    let cache = COPILOT_PRODUCER_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_size, cached_mtime, cached_val)) = guard.get(path) {
+            if *cached_size == size && *cached_mtime == mtime_ns {
+                return cached_val.clone();
+            }
+        }
+    }
+
     let file = fs::File::open(path).ok()?;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut found: Option<String> = None;
+
+    // session.start 位于会话文件头部，最多扫描前 20 行并做子串预筛，避免全量反序列化
+    for _ in 0..20 {
+        line.clear();
+        let Ok(n) = reader.read_line(&mut line) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        if !line.contains("\"session.start\"") {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
         if event.get("type").and_then(Value::as_str) != Some("session.start") {
             continue;
         }
-        return event
+        found = event
             .get("data")
             .and_then(|data| data.get("producer"))
             .and_then(Value::as_str)
             .map(str::to_string);
+        break;
     }
-    None
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(path.to_path_buf(), (size, mtime_ns, found.clone()));
+    }
+    found
 }
 
 fn open_copilot_store(path: &Path) -> rusqlite::Result<Connection> {

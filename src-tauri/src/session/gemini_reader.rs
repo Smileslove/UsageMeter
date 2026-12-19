@@ -64,7 +64,7 @@ impl SessionSource for GeminiSource {
     }
 
     fn parse(&self, session: &SessionFile) -> Result<ParsedSessionData, String> {
-        let (meta, requests) = parse_gemini_session_file(session);
+        let (meta, requests) = try_parse_gemini_session_file(session)?;
         Ok(ParsedSessionData { meta, requests })
     }
 }
@@ -155,6 +155,25 @@ pub(super) fn collect_gemini_session_files(root: &Path) -> Vec<SessionFile> {
 pub(super) fn parse_gemini_session_file(
     session: &SessionFile,
 ) -> (SessionMeta, Vec<LocalRequestRecord>) {
+    try_parse_gemini_session_file(session).unwrap_or_else(|_| {
+        (
+            SessionMeta {
+                session_id: session.session_id.clone(),
+                tool: session.tool.clone(),
+                file_path: session.file_path.clone(),
+                file_size: session.file_size,
+                last_modified: session.last_modified,
+                source: "gemini_session".to_string(),
+                ..Default::default()
+            },
+            Vec::new(),
+        )
+    })
+}
+
+fn try_parse_gemini_session_file(
+    session: &SessionFile,
+) -> Result<(SessionMeta, Vec<LocalRequestRecord>), String> {
     let mut meta = SessionMeta {
         session_id: session.session_id.clone(),
         tool: session.tool.clone(),
@@ -191,8 +210,14 @@ pub(super) fn parse_gemini_session_file(
     let mut synthetic_index: u64 = 0;
 
     for transcript_path in &session.transcript_paths {
-        let Ok(raw) = fs::read_to_string(transcript_path) else {
-            continue;
+        let raw = match fs::read_to_string(transcript_path) {
+            Ok(raw) => raw,
+            Err(err) => {
+                if transcript_path == &session.file_path {
+                    return Err(format!("failed to read gemini transcript {transcript_path}: {err}"));
+                }
+                continue;
+            }
         };
         let Some(root) = parse_gemini_transcript(&raw) else {
             continue;
@@ -340,7 +365,7 @@ pub(super) fn parse_gemini_session_file(
         meta.total_cache_read_tokens += request.cache_read_tokens;
     }
 
-    (meta, requests)
+    Ok((meta, requests))
 }
 
 // ── 文件枚举 ──────────────────────────────────────────────────────────────────

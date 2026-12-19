@@ -5,8 +5,9 @@
 
 use super::meta::{LocalRequestRecord, SessionFile, SessionMeta};
 use super::shared::{
-    bounded_duration_ms, estimate_local_output_tps, extract_project_name, extract_timestamp,
-    extract_timestamp_ms, parse_u64_from_value, truncate_string,
+    bounded_duration_ms, estimate_local_output_tps, extract_fast_line_timestamp_ms,
+    extract_project_name, extract_timestamp, extract_timestamp_ms, parse_u64_from_value,
+    truncate_string,
 };
 use super::source::{ParsedSessionData, SessionSource, SourceSnapshot, SourceUpdateMode};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -87,7 +88,7 @@ impl SessionSource for CodexSource {
     }
 
     fn parse(&self, session: &SessionFile) -> Result<ParsedSessionData, String> {
-        let data = parse_codex_session_file(session);
+        let data = try_parse_codex_session_file(session)?;
         Ok(ParsedSessionData {
             meta: data.meta,
             requests: data.requests,
@@ -270,6 +271,21 @@ fn collect_codex_home_session_files(codex_home: &Path) -> Vec<SessionFile> {
 
 /// 解析一个 Codex 会话（包括所有关联 rollout 文件），返回元数据和请求事实。
 pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData {
+    try_parse_codex_session_file(session).unwrap_or_else(|_| CodexParsedData {
+        meta: SessionMeta {
+            session_id: session.session_id.clone(),
+            tool: session.tool.clone(),
+            file_path: session.file_path.clone(),
+            file_size: session.file_size,
+            last_modified: session.last_modified,
+            source: "codex_rollout".to_string(),
+            ..Default::default()
+        },
+        requests: Vec::new(),
+    })
+}
+
+fn try_parse_codex_session_file(session: &SessionFile) -> Result<CodexParsedData, String> {
     let mut meta = SessionMeta {
         session_id: session.session_id.clone(),
         tool: session.tool.clone(),
@@ -335,12 +351,49 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
         let mut current_turn_id: Option<String> = None;
         let mut turn_calls: HashMap<String, (usize, usize)> = HashMap::new();
 
-        let Some(reader) = open_codex_rollout_reader(Path::new(transcript_path)) else {
+        let Some(mut reader) = open_codex_rollout_reader(Path::new(transcript_path)) else {
+            if transcript_path == &session.file_path {
+                return Err(format!("failed to open codex rollout: {transcript_path}"));
+            }
             continue;
         };
 
-        for line in reader.lines().map_while(Result::ok) {
-            let Ok(json) = serde_json::from_str::<serde_json::Value>(&line) else {
+        // 复用行缓冲并在完整反序列化前做轻量字节预筛，跳过超大工具输出/reasoning 噪音行
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let Ok(bytes_read) = reader.read_line(&mut line) else {
+                break;
+            };
+            if bytes_read == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            // 快速跳过超大非消息类 response_item（如 function_call_output / custom_tool_call_output / reasoning / function_call）
+            let is_fast_skippable_response_item = trimmed.contains("\"response_item\"")
+                && !trimmed.contains("\"token_count\"")
+                && !trimmed.contains("\"token_usage_record\"")
+                && !trimmed.contains("\"compaction_response_id\"")
+                && !trimmed.contains("\"type\":\"message\"")
+                && !trimmed.contains("\"type\": \"message\"");
+            if is_fast_skippable_response_item {
+                if let Some(ts_ms) = extract_fast_line_timestamp_ms(trimmed) {
+                    let ts = ts_ms / 1000;
+                    earliest_timestamp = Some(earliest_timestamp.map(|c| c.min(ts)).unwrap_or(ts));
+                    latest_timestamp = Some(latest_timestamp.map(|c| c.max(ts)).unwrap_or(ts));
+                    if trimmed.contains("\"function_call_output\"")
+                        || trimmed.contains("\"custom_tool_call_output\"")
+                    {
+                        last_asked_ms = Some(ts_ms);
+                    }
+                }
+                continue;
+            }
+
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) else {
                 continue;
             };
 
@@ -883,7 +936,7 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
     }
     meta.total_reasoning_tokens = total_reasoning_tokens;
 
-    CodexParsedData { meta, requests }
+    Ok(CodexParsedData { meta, requests })
 }
 
 // ── 文件枚举 ──────────────────────────────────────────────────────────────────

@@ -80,6 +80,32 @@ pub(in crate::session) fn extract_timestamp_ms(json: &Value) -> Option<i64> {
     None
 }
 
+/// 在不做完整 JSON 反序列化的前提下，从行首/前部快速提取 `"timestamp":"<RFC3339>"` 的毫秒时间戳。
+/// 用于跳过超大 `function_call_output` / `tool_result` 行时仍保留精确的时序边界与耗时基准。
+pub(in crate::session) fn extract_fast_line_timestamp_ms(line: &str) -> Option<i64> {
+    let prefix = if line.len() > 512 {
+        let mut end = 512;
+        while end > 0 && !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        &line[..end]
+    } else {
+        line
+    };
+    let key_pos = prefix.find("\"timestamp\"")?;
+    let rest = &prefix[key_pos + "\"timestamp\"".len()..];
+    let colon_pos = rest.find(':')?;
+    let val = rest[colon_pos + 1..].trim_start();
+    if let Some(after_quote) = val.strip_prefix('"') {
+        let end_quote = after_quote.find('"')?;
+        let ts_str = &after_quote[..end_quote];
+        return chrono::DateTime::parse_from_rfc3339(ts_str)
+            .ok()
+            .map(|dt| dt.timestamp_millis());
+    }
+    None
+}
+
 /// 根据两个毫秒时间戳估算单次本地请求耗时；仅接受 `(0, 2h]` 范围内的正间隔。
 pub(in crate::session) fn bounded_duration_ms(start_ms: Option<i64>, end_ms: Option<i64>) -> Option<u64> {
     let diff = end_ms?.checked_sub(start_ms?)?;
@@ -128,6 +154,19 @@ pub(in crate::session) fn truncate_string(value: &str, max_len: usize) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_line_timestamp_extracts_rfc3339_without_full_json_parse() {
+        let line = r#"{"timestamp":"2026-04-01T10:00:02.500Z","type":"response_item","payload":{"type":"function_call_output","output":"huge"}}"#;
+        assert_eq!(
+            extract_fast_line_timestamp_ms(line),
+            Some(
+                chrono::DateTime::parse_from_rfc3339("2026-04-01T10:00:02.500Z")
+                    .unwrap()
+                    .timestamp_millis()
+            )
+        );
+    }
 
     #[test]
     fn truncate_string_keeps_or_truncates_text() {

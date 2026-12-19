@@ -4,8 +4,8 @@
 
 use super::meta::{LocalRequestRecord, SessionFile, SessionMeta};
 use super::shared::{
-    bounded_duration_ms, estimate_local_output_tps, extract_model, extract_project_name,
-    extract_timestamp_ms, extract_u64_by_keys, truncate_string,
+    bounded_duration_ms, estimate_local_output_tps, extract_fast_line_timestamp_ms, extract_model,
+    extract_project_name, extract_timestamp_ms, extract_u64_by_keys, truncate_string,
 };
 use super::source::{ParsedSessionData, SessionSource, SourceSnapshot, SourceUpdateMode};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -64,7 +64,7 @@ impl SessionSource for ClaudeSource {
     }
 
     fn parse(&self, session: &SessionFile) -> Result<ParsedSessionData, String> {
-        let (meta, requests) = parse_claude_session_file(session);
+        let (meta, requests) = try_parse_claude_session_file(session)?;
         Ok(ParsedSessionData { meta, requests })
     }
 }
@@ -173,6 +173,25 @@ pub(super) fn collect_claude_session_files_from_root(projects_root: &Path) -> Ve
 pub(super) fn parse_claude_session_file(
     session: &SessionFile,
 ) -> (SessionMeta, Vec<LocalRequestRecord>) {
+    try_parse_claude_session_file(session).unwrap_or_else(|_| {
+        (
+            SessionMeta {
+                session_id: session.session_id.clone(),
+                tool: session.tool.clone(),
+                file_path: session.file_path.clone(),
+                file_size: session.file_size,
+                last_modified: session.last_modified,
+                source: "jsonl".to_string(),
+                ..Default::default()
+            },
+            Vec::new(),
+        )
+    })
+}
+
+fn try_parse_claude_session_file(
+    session: &SessionFile,
+) -> Result<(SessionMeta, Vec<LocalRequestRecord>), String> {
     let mut meta = SessionMeta {
         session_id: session.session_id.clone(),
         tool: session.tool.clone(),
@@ -212,12 +231,17 @@ pub(super) fn parse_claude_session_file(
     let mut request_map: HashMap<String, ParsedRequest> = HashMap::new();
 
     for transcript_path in &session.transcript_paths {
+        let is_primary = transcript_path == &session.file_path;
         let file_handle = match fs::File::open(transcript_path) {
             Ok(file) => file,
-            Err(_) => continue,
+            Err(err) => {
+                if is_primary {
+                    return Err(format!("failed to open claude transcript {transcript_path}: {err}"));
+                }
+                continue;
+            }
         };
-        let reader = BufReader::new(file_handle);
-        let is_primary = transcript_path == &session.file_path;
+        let mut reader = BufReader::new(file_handle);
         let is_subagent = is_subagent_transcript(session, transcript_path);
         // Forked subagent transcripts start with `fork-context-ref` followed by
         // copied parent replies until the fork's first user prompt. Skip those
@@ -225,8 +249,57 @@ pub(super) fn parse_claude_session_file(
         let mut fork_head = false;
         let mut last_asked_ms: Option<i64> = None;
 
-        for line in reader.lines().map_while(Result::ok) {
-            let Ok(json) = serde_json::from_str::<serde_json::Value>(&line) else {
+        // 复用行缓冲并跳过无关噪音事件及超大无 usage 的工具结果行，降低大文件解析 CPU/内存占用
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let Ok(bytes_read) = reader.read_line(&mut line) else {
+                break;
+            };
+            if bytes_read == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let is_noise_event = (trimmed.contains("\"type\":\"progress\"")
+                || trimmed.contains("\"type\": \"progress\"")
+                || trimmed.contains("\"type\":\"file-history-snapshot\"")
+                || trimmed.contains("\"type\": \"file-history-snapshot\"")
+                || trimmed.contains("\"type\":\"queue-operation\"")
+                || trimmed.contains("\"type\": \"queue-operation\""))
+                && !trimmed.contains("\"usage\"")
+                && !trimmed.contains("\"customTitle\"")
+                && !trimmed.contains("\"relocatedCwd\"");
+            if is_noise_event {
+                continue;
+            }
+            // 超大（>2MB）且不含 usage / 标题 / cwd 的行多为 base64 图片或巨型 tool_result，
+            // 快速提取时间戳维持耗时口径后直接跳过完整 JSON 解析。
+            if trimmed.len() > 2 * 1024 * 1024
+                && !trimmed.contains("\"usage\"")
+                && !trimmed.contains("\"custom-title\"")
+                && !trimmed.contains("\"ai-title\"")
+                && !trimmed.contains("\"relocated\"")
+            {
+                if let Some(ts_ms) = extract_fast_line_timestamp_ms(trimmed) {
+                    let ts = ts_ms / 1000;
+                    earliest_timestamp = Some(earliest_timestamp.map(|c| c.min(ts)).unwrap_or(ts));
+                    latest_timestamp = Some(latest_timestamp.map(|c| c.max(ts)).unwrap_or(ts));
+                    if trimmed.contains("\"type\":\"user\"")
+                        || trimmed.contains("\"type\": \"user\"")
+                        || trimmed.contains("\"type\":\"human\"")
+                        || trimmed.contains("\"type\": \"human\"")
+                    {
+                        fork_head = false;
+                        last_asked_ms = Some(ts_ms);
+                    }
+                }
+                continue;
+            }
+
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(trimmed) else {
                 continue;
             };
 
@@ -384,7 +457,7 @@ pub(super) fn parse_claude_session_file(
         meta.total_cache_read_tokens += request.cache_read_tokens;
     }
 
-    (meta, requests)
+    Ok((meta, requests))
 }
 
 fn collect_jsonl_files(project_path: &Path) -> Vec<PathBuf> {
