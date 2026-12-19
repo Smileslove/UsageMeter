@@ -22,14 +22,19 @@ impl SessionSource for ClaudeSource {
 
     fn scan(&self) -> SourceSnapshot {
         let mut sessions = Vec::new();
+        let mut roots = Vec::new();
+        if let Some(custom_dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+            roots.push(PathBuf::from(custom_dir).join("projects"));
+        }
         if let Some(home) = dirs::home_dir() {
-            for root in [
-                home.join(".claude").join("projects"),
-                home.join(".config").join("claude").join("projects"),
-            ] {
-                if root.exists() {
-                    sessions.extend(collect_claude_session_files_from_root(&root));
-                }
+            roots.push(home.join(".claude").join("projects"));
+            roots.push(home.join(".config").join("claude").join("projects"));
+        }
+        let mut seen_roots = BTreeSet::new();
+        for root in roots {
+            let key = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+            if seen_roots.insert(key) && root.exists() {
+                sessions.extend(collect_claude_session_files_from_root(&root));
             }
         }
         // 额外扫描 WSL 发行版内的 Claude transcript（仅 Windows，且 wslScan 开启时）。
@@ -196,7 +201,10 @@ pub(super) fn parse_claude_session_file(
     let mut first_user_message: Option<String> = None;
     let mut last_user_message: Option<String> = None;
     let mut cwd_found: Option<String> = None;
-    let mut session_name_found: Option<String> = None;
+    let mut custom_title_found: Option<String> = None;
+    let mut ai_title_found: Option<String> = None;
+    let mut summary_title_found: Option<String> = None;
+    let mut slug_found: Option<String> = None;
     let mut models_set: BTreeSet<String> = BTreeSet::new();
     let mut earliest_timestamp: Option<i64> = None;
     let mut latest_timestamp: Option<i64> = None;
@@ -210,6 +218,10 @@ pub(super) fn parse_claude_session_file(
         let reader = BufReader::new(file_handle);
         let is_primary = transcript_path == &session.file_path;
         let is_subagent = is_subagent_transcript(session, transcript_path);
+        // Forked subagent transcripts start with `fork-context-ref` followed by
+        // copied parent replies until the fork's first user prompt. Skip those
+        // copied replies to avoid double-counting parent usage.
+        let mut fork_head = false;
 
         for line in reader.lines().map_while(Result::ok) {
             let Ok(json) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -229,23 +241,69 @@ pub(super) fn parse_claude_session_file(
                 );
             }
 
+            let msg_type = json.get("type").and_then(|value| value.as_str());
+            if msg_type == Some("fork-context-ref") {
+                fork_head = true;
+                continue;
+            }
+            if msg_type == Some("user") || msg_type == Some("human") {
+                fork_head = false;
+            }
+
             if is_primary {
+                if msg_type == Some("relocated") {
+                    if let Some(relocated_cwd) = json
+                        .get("relocatedCwd")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        cwd_found = Some(relocated_cwd.to_string());
+                    }
+                    continue;
+                }
+
                 if cwd_found.is_none() {
-                    if let Some(cwd) = json.get("cwd").and_then(|value| value.as_str()) {
+                    if let Some(cwd) = json
+                        .get("cwd")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
                         cwd_found = Some(cwd.to_string());
                     }
                 }
 
-                if session_name_found.is_none() {
-                    if let Some(slug) = json.get("slug").and_then(|value| value.as_str()) {
-                        session_name_found = Some(slug.to_string());
+                match msg_type {
+                    Some("custom-title") => {
+                        if let Some(title) = non_empty_str(json.get("customTitle")) {
+                            custom_title_found = Some(title);
+                        }
                     }
-                    if let Some(title) = json.get("customTitle").and_then(|value| value.as_str()) {
-                        session_name_found = Some(title.to_string());
+                    Some("ai-title") => {
+                        if let Some(title) = non_empty_str(json.get("aiTitle")) {
+                            ai_title_found = Some(title);
+                        }
+                    }
+                    Some("summary") => {
+                        if summary_title_found.is_none() {
+                            if let Some(summary) = non_empty_str(json.get("summary")) {
+                                summary_title_found = Some(summary);
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(title) = non_empty_str(json.get("customTitle")) {
+                            custom_title_found = Some(title);
+                        }
+                        if slug_found.is_none() {
+                            if let Some(slug) = non_empty_str(json.get("slug")) {
+                                slug_found = Some(slug);
+                            }
+                        }
                     }
                 }
 
-                let msg_type = json.get("type").and_then(|value| value.as_str());
                 if msg_type == Some("user") || msg_type == Some("human") {
                     if let Some(text) = extract_user_text(&json) {
                         if first_user_message.is_none() && !is_system_message(&text) {
@@ -258,14 +316,20 @@ pub(super) fn parse_claude_session_file(
                 }
             }
 
+            if fork_head {
+                continue;
+            }
+
             if let Some(model) = extract_claude_model(&json) {
-                models_set.insert(model);
+                if model != "<synthetic>" {
+                    models_set.insert(model);
+                }
             }
 
             let Some(request) = extract_request_record(&json, session, is_subagent) else {
                 continue;
             };
-            let request_key = request.record.message_id.clone();
+            let request_key = resolve_claude_request_key(&request_map, &request);
             request_map
                 .entry(request_key)
                 .and_modify(|existing| {
@@ -290,7 +354,10 @@ pub(super) fn parse_claude_session_file(
         .or_else(|| Some(session.project_path.clone()).filter(|value| !value.is_empty()));
     meta.topic = first_user_message.map(|text| truncate_string(&text, 50));
     meta.last_prompt = last_user_message.map(|text| truncate_string(&text, 100));
-    meta.session_name = session_name_found;
+    meta.session_name = custom_title_found
+        .or(ai_title_found)
+        .or(summary_title_found)
+        .or(slug_found);
     meta.models = models_set.into_iter().collect();
     meta.start_time = earliest_timestamp.unwrap_or(session.last_modified);
     meta.end_time = latest_timestamp.unwrap_or(session.last_modified);
@@ -406,10 +473,27 @@ fn extract_request_record(
 ) -> Option<ParsedRequest> {
     let message = claude_message(json)?;
 
+    let raw_model = message
+        .get("model")
+        .and_then(|value| value.as_str())
+        .map(str::trim);
+    if raw_model == Some("<synthetic>") {
+        return None;
+    }
+
+    let model = extract_claude_model(json);
+    if model.as_deref() == Some("<synthetic>") {
+        return None;
+    }
+
+    let request_id = extract_claude_request_id(json);
     let message_id = message
         .get("id")
-        .and_then(|value| value.as_str())?
-        .to_string();
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| request_id.clone())?;
 
     let usage = extract_token_usage(json)?;
     let total_tokens = usage.input + usage.output + usage.cache_create + usage.cache_read;
@@ -430,10 +514,11 @@ fn extract_request_record(
             cache_create_tokens: usage.cache_create,
             cache_read_tokens: usage.cache_read,
             total_tokens,
-            model: extract_claude_model(json).unwrap_or_else(|| "unknown".to_string()),
+            model: model.unwrap_or_else(|| "unknown".to_string()),
             is_subagent,
             ..Default::default()
         },
+        request_id,
         is_sidechain: extract_bool(json, "isSidechain"),
     })
 }
@@ -441,7 +526,39 @@ fn extract_request_record(
 #[derive(Clone)]
 struct ParsedRequest {
     record: LocalRequestRecord,
+    request_id: Option<String>,
     is_sidechain: bool,
+}
+
+fn resolve_claude_request_key(
+    request_map: &HashMap<String, ParsedRequest>,
+    candidate: &ParsedRequest,
+) -> String {
+    let base_id = &candidate.record.message_id;
+    let Some(req_id) = candidate.request_id.as_deref() else {
+        return base_id.clone();
+    };
+    if let Some(existing) = request_map.get(base_id) {
+        if let Some(existing_req_id) = existing.request_id.as_deref() {
+            if existing_req_id != req_id {
+                return format!("{base_id}::{req_id}");
+            }
+        }
+    }
+    base_id.clone()
+}
+
+fn non_empty_str(value: Option<&serde_json::Value>) -> Option<String> {
+    value
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+fn extract_claude_request_id(json: &serde_json::Value) -> Option<String> {
+    non_empty_str(json.get("requestId"))
+        .or_else(|| non_empty_str(json.pointer("/data/message/requestId")))
 }
 
 fn should_replace_request(existing: &ParsedRequest, candidate: &ParsedRequest) -> bool {
@@ -571,7 +688,7 @@ fn extract_token_usage_from_value(
 
     let input = extract_u64_by_keys(value, &input_keys);
     let output = extract_u64_by_keys(value, &output_keys);
-    let cache_create = extract_u64_by_keys(
+    let mut cache_create = extract_u64_by_keys(
         value,
         &[
             "cache_creation_input_tokens",
@@ -580,6 +697,11 @@ fn extract_token_usage_from_value(
             "cacheCreateTokens",
         ],
     );
+    if let Some(creation) = value.get("cache_creation").filter(|v| v.is_object()) {
+        let ephemeral_5m = extract_u64_by_keys(creation, &["ephemeral_5m_input_tokens"]);
+        let ephemeral_1h = extract_u64_by_keys(creation, &["ephemeral_1h_input_tokens"]);
+        cache_create = cache_create.max(ephemeral_5m.saturating_add(ephemeral_1h));
+    }
     let cache_read = extract_u64_by_keys(
         value,
         &[
@@ -893,5 +1015,70 @@ mod tests {
         assert_eq!(requests[0].output_tokens, 8);
         assert_eq!(requests[0].model, "claude-sonnet-4");
         assert_eq!(meta.start_time, 1_767_225_601);
+    }
+
+    #[test]
+    fn test_parse_claude_skips_synthetic_fork_head_and_handles_relocated_and_titles() {
+        let tmpdir = tempdir().unwrap();
+        let project_dir = tmpdir.path().join("project-a");
+        fs::create_dir_all(&project_dir).unwrap();
+        let session_path = project_dir.join("session-new.jsonl");
+        let mut file = fs::File::create(&session_path).unwrap();
+
+        for line in [
+            serde_json::json!({"type":"user","timestamp":"2026-10-01T10:00:00Z","cwd":"/work/old-dir","slug":"old-slug","message":{"role":"user","content":"Hello"}}),
+            serde_json::json!({"type":"summary","timestamp":"2026-10-01T10:00:01Z","summary":"Auto summary"}),
+            serde_json::json!({"type":"ai-title","timestamp":"2026-10-01T10:00:02Z","aiTitle":"AI generated title"}),
+            serde_json::json!({"type":"relocated","timestamp":"2026-10-01T10:00:03Z","relocatedCwd":"/work/new-dir"}),
+            // Synthetic model must be ignored completely
+            serde_json::json!({"type":"assistant","timestamp":"2026-10-01T10:00:04Z","message":{"id":"msg-syn","model":"<synthetic>","usage":{"input_tokens":50,"output_tokens":5}}}),
+            // Ephemeral cache_creation breakdown (5m + 1h = 150 > cache_creation_input_tokens = 0)
+            serde_json::json!({"type":"assistant","timestamp":"2026-10-01T10:00:05Z","requestId":"req_1","message":{"id":"msg-1","model":"claude-opus-4-6","usage":{"input_tokens":100,"output_tokens":40,"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":50},"cache_read_input_tokens":20}}}),
+            // Distinct requestId with same message.id must not collapse into req_1
+            serde_json::json!({"type":"assistant","timestamp":"2026-10-01T10:00:06Z","requestId":"req_2","message":{"id":"msg-1","model":"claude-opus-4-6","usage":{"input_tokens":10,"output_tokens":5}}}),
+            serde_json::json!({"type":"custom-title","timestamp":"2026-10-01T10:00:07Z","customTitle":"Pinned user title"}),
+        ] {
+            writeln!(file, "{line}").unwrap();
+        }
+
+        let subagent_path = project_dir.join("agent-fork.jsonl");
+        let mut sub_file = fs::File::create(&subagent_path).unwrap();
+        for line in [
+            serde_json::json!({"type":"fork-context-ref","timestamp":"2026-10-01T10:01:00Z"}),
+            // Parent reply copied before fork's first prompt: must be skipped
+            serde_json::json!({"type":"assistant","timestamp":"2026-10-01T10:01:01Z","message":{"id":"msg-parent-copy","model":"claude-opus-4-6","usage":{"input_tokens":999,"output_tokens":99}}}),
+            // Fork's own prompt ends fork_head
+            serde_json::json!({"type":"user","timestamp":"2026-10-01T10:01:02Z","message":{"role":"user","content":"Explore sub-task"}}),
+            // Fork's own reply: must be counted
+            serde_json::json!({"type":"assistant","timestamp":"2026-10-01T10:01:03Z","requestId":"req_sub","message":{"id":"msg-sub-1","model":"claude-opus-4-6","usage":{"input_tokens":30,"output_tokens":12}}}),
+        ] {
+            writeln!(sub_file, "{line}").unwrap();
+        }
+
+        let session = SessionFile {
+            session_id: "project-a::session-new".to_string(),
+            tool: TOOL_CLAUDE_CODE.to_string(),
+            project_path: "project-a".to_string(),
+            file_path: session_path.to_string_lossy().to_string(),
+            transcript_paths: vec![
+                session_path.to_string_lossy().to_string(),
+                subagent_path.to_string_lossy().to_string(),
+            ],
+            file_size: 1000,
+            last_modified: 1_700_000_000,
+            fingerprint: 1,
+        };
+
+        let (meta, requests) = parse_claude_session_file(&session);
+        assert_eq!(meta.cwd.as_deref(), Some("/work/new-dir"));
+        assert_eq!(meta.project_name.as_deref(), Some("new-dir"));
+        assert_eq!(meta.session_name.as_deref(), Some("Pinned user title"));
+        assert_eq!(meta.models, vec!["claude-opus-4-6".to_string()]);
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0].cache_create_tokens, 150);
+        assert_eq!(requests[0].cache_read_tokens, 20);
+        assert_eq!(requests[1].input_tokens, 10);
+        assert_eq!(requests[2].message_id, "msg-sub-1");
+        assert!(requests[2].is_subagent);
     }
 }
