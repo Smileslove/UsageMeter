@@ -531,7 +531,11 @@ export interface AnchoredBlock {
 export interface BurnRate {
   tokensPerHour: number
   requestsPerHour: number
+  costPerHour?: number
   sampleSeconds: number
+  activeSeconds?: number
+  idleSeconds?: number
+  isActive?: boolean
   sampleRequests: number
   confidence: SurvivalConfidence
 }

@@ -57,6 +57,15 @@ const burnText = computed(() =>
   burn.value ? t(locale.value, 'survival.perHour', { value: formatTokenValue(burn.value.tokensPerHour) }) : ''
 )
 
+const burnTooltip = computed(() => {
+  const b = burn.value
+  if (!b || !b.activeSeconds || !b.idleSeconds || b.idleSeconds < 300) return undefined
+  return t(locale.value, 'survival.burnActiveTooltip', {
+    active: formatDurationFromSeconds(b.activeSeconds),
+    idle: formatDurationFromSeconds(b.idleSeconds),
+  })
+})
+
 const relativeText = computed(() => {
   const value = baseline.value?.relativeToBaseline
   if (!value || value <= 0) return ''
@@ -189,6 +198,40 @@ function tierLabel(name: string): string {
     }
 }
 
+function tierWindowSeconds(name: string): number | null {
+  if (name === 'five_hour') return 5 * 3600
+  if (name === 'seven_day' || name.startsWith('seven_day_')) return 7 * 24 * 3600
+  return null
+}
+
+function estimateWindowExhaustHint(tier: QuotaTier, remPct: number | null): string | undefined {
+  if (tier.limitReached || remPct == null || remPct <= 0 || remPct >= 100 || !tier.resetsAt) return undefined
+  const windowSecs = tierWindowSeconds(tier.name)
+  if (!windowSecs) return undefined
+  const remSecs = Math.floor((new Date(tier.resetsAt).getTime() - Date.now()) / 1000)
+  if (!Number.isFinite(remSecs) || remSecs <= 0 || remSecs >= windowSecs) return undefined
+  const elapsedSecs = windowSecs - remSecs
+  const usedPct = 100 - remPct
+  // 至少经过 10 分钟且已用 >= 5% 才给出耗尽外推，避免窗口初期噪音
+  if (elapsedSecs < 600 || usedPct < 5) return undefined
+  const estExhaustSecs = Math.round((remPct / usedPct) * elapsedSecs)
+  if (estExhaustSecs <= 0 || estExhaustSecs >= remSecs) return undefined
+  return t(locale.value, 'survival.estExhaustBeforeReset', {
+    time: formatDurationFromSeconds(estExhaustSecs),
+  })
+}
+
+function estimateBalanceRunwayHint(tier: QuotaTier | undefined): string | undefined {
+  if (!tier || tier.currency !== 'USD' || tier.remainingValue == null || tier.remainingValue <= 0) return undefined
+  const b = burn.value
+  if (!b || b.confidence === 'low' || !b.costPerHour || b.costPerHour <= 0) return undefined
+  const runwaySecs = Math.round((tier.remainingValue / b.costPerHour) * 3600)
+  if (!Number.isFinite(runwaySecs) || runwaySecs < 60 || runwaySecs > 999 * 3600) return undefined
+  return t(locale.value, 'survival.estBalanceRunway', {
+    time: formatDurationFromSeconds(runwaySecs),
+  })
+}
+
 function officialTierRow(tier: QuotaTier): CompactQuotaRow {
   const percent = remainingPercent(tier)
   return {
@@ -196,6 +239,7 @@ function officialTierRow(tier: QuotaTier): CompactQuotaRow {
     metric: tier.limitReached ? t(locale.value, 'desktop.overview.limitStatusExhausted') : percent == null ? '--' : `${Math.round(percent)}%`,
     metricLabelKey: 'survival.remaining',
     sublabel: tierLabel(tier.name),
+    detailText: estimateWindowExhaustHint(tier, percent),
     resetText: formatResetFromIso(tier.resetsAt),
     barPercent: percent,
   }
@@ -294,6 +338,7 @@ const sourceRows = computed(() =>
       isBalance: !!balanceTier,
       metric: balanceTier ? formatBalanceTier(balanceTier) : windowRow?.metric ?? '--',
       metricLabelKey: balanceTier ? 'survival.walletMetric' : 'survival.remaining',
+      detailText: balanceTier ? estimateBalanceRunwayHint(balanceTier) : windowRow?.detailText,
       windowLabel: windowRow?.sublabel ?? '',
       footer: windowTier?.resetsAt
         ? formatResetFromIso(windowTier.resetsAt)
@@ -379,7 +424,7 @@ function sourceCaptionOf(q: SubscriptionQuota): string {
             <p v-else class="quota-local-idle">{{ localStatusText }}</p>
             <div v-if="block || showBurn || relativeText" class="quota-local-context">
               <span v-if="block">{{ t(locale, 'survival.usedTokens', { value: blockUsedText }) }}</span>
-              <span v-if="showBurn">{{ burnText }}</span>
+              <span v-if="showBurn" :title="burnTooltip">{{ burnText }}</span>
               <span v-if="relativeText" :title="relativeText">{{ t(locale, 'survival.relativeToAvgCompact', { x: baseline?.relativeToBaseline?.toFixed(1) ?? '--' }) }}</span>
             </div>
           </div>
@@ -478,9 +523,10 @@ function sourceCaptionOf(q: SubscriptionQuota): string {
                   <div class="compact-progress-fill" :style="{ width: `${row.barPercent}%` }" />
                 </div>
               </div>
-              <dl class="quota-stat quota-stat-emphasis" :title="t(locale, row.metricLabelKey)">
+              <dl class="quota-stat quota-stat-emphasis" :title="row.detailText || t(locale, row.metricLabelKey)">
                 <dt class="sr-only">{{ t(locale, row.metricLabelKey) }}</dt>
                 <dd>{{ row.metric }}</dd>
+                <dd v-if="row.detailText" class="sr-only quota-stat-detail">{{ row.detailText }}</dd>
               </dl>
               <dl v-if="row.footer && !row.isBalance" class="quota-stat" :title="t(locale, 'survival.resetTime')">
                 <dt class="sr-only">{{ t(locale, 'survival.resetTime') }}</dt>

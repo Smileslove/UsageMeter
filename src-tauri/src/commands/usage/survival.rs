@@ -14,6 +14,14 @@ use crate::unified_usage::MergedRequestFact;
 const BLOCK_SECONDS: i64 = 5 * 3600;
 /// 燃烧速率取样窗口（秒），默认最近 90 分钟。
 const BURN_SAMPLE_SECONDS: i64 = 90 * 60;
+/// 连续请求间隔超过 15 分钟视为空闲段，不计入活跃编码时长。
+const IDLE_GAP_SECONDS: i64 = 15 * 60;
+/// 单个活跃片段的最小有效时长（秒），避免瞬时单条请求导致除零。
+const MIN_SEGMENT_ACTIVE_SECONDS: i64 = 60;
+/// 距离当前时间 5 分钟内仍有请求时，将尾部延伸至 now（仍在活跃编码中）。
+const ACTIVE_TAIL_GRACE_SECONDS: i64 = 5 * 60;
+/// 计算小时速率时的最小有效分母（5 分钟），抑制冷启动短突发导致的极值抖动。
+const MIN_BURN_DENOMINATOR_SECONDS: i64 = 5 * 60;
 /// 基线回看窗口（秒），最近 7 天。
 const BASELINE_LOOKBACK_SECONDS: i64 = 7 * 24 * 3600;
 /// 基线最少需要的「活跃小时」数，不足则不产出基线。
@@ -56,7 +64,15 @@ pub struct AnchoredBlock {
 pub struct BurnRate {
     pub tokens_per_hour: f64,
     pub requests_per_hour: f64,
+    /// 按活跃编码时长折算的每小时估算费用（USD/h）。
+    pub cost_per_hour: f64,
     pub sample_seconds: i64,
+    /// 剔除 >15m 空闲间隔后的实际活跃编码时长（秒）。
+    pub active_seconds: i64,
+    /// 样本跨度内被剔除的空闲时长（秒）。
+    pub idle_seconds: i64,
+    /// 最近 15 分钟内是否存在活动（false 表示当前已暂停/空闲）。
+    pub is_active: bool,
     pub sample_requests: u64,
     pub confidence: Confidence,
 }
@@ -158,39 +174,81 @@ fn compute_current_block(
     })
 }
 
-/// 计算燃烧速率（最近 ~90 分钟，按实际样本跨度归一化到每小时）。
+/// 计算燃烧速率（最近 ~90 分钟，剔除 >15m 空闲间隔后按活跃编码时长归一化到每小时）。
 fn compute_burn_rate(facts: &[MergedRequestFact], now_epoch: i64) -> BurnRate {
     let cutoff = now_epoch - BURN_SAMPLE_SECONDS;
-    let sample: Vec<&MergedRequestFact> = facts
+    let mut sample: Vec<&MergedRequestFact> = facts
         .iter()
-        .rev()
-        .take_while(|f| f.timestamp_sec >= cutoff)
+        .filter(|f| f.timestamp_sec >= cutoff && f.timestamp_sec <= now_epoch)
         .collect();
 
     if sample.is_empty() {
         return BurnRate {
             tokens_per_hour: 0.0,
             requests_per_hour: 0.0,
+            cost_per_hour: 0.0,
             sample_seconds: 0,
+            active_seconds: 0,
+            idle_seconds: 0,
+            is_active: false,
             sample_requests: 0,
             confidence: Confidence::Low,
         };
     }
 
-    // sample 是逆序收集的，最早一条在末尾。
-    let first_ts = sample.last().map(|f| f.timestamp_sec).unwrap_or(now_epoch);
+    sample.sort_by_key(|f| f.timestamp_sec);
+
+    let first_ts = sample.first().map(|f| f.timestamp_sec).unwrap_or(now_epoch);
+    let last_ts = sample.last().map(|f| f.timestamp_sec).unwrap_or(now_epoch);
     let span_seconds = (now_epoch - first_ts).max(1);
-    let span_hours = span_seconds as f64 / 3600.0;
+    let tail_idle = (now_epoch - last_ts).max(0);
+    let is_active = tail_idle <= IDLE_GAP_SECONDS;
+
+    // 将样本按 >15m 空闲间隔切分为多个活跃编程片段，避免午休/开会稀释活跃消耗速率。
+    let mut active_seconds: i64 = 0;
+    let mut seg_start = first_ts;
+    let mut seg_end = first_ts;
+    for fact in sample.iter().skip(1) {
+        let ts = fact.timestamp_sec;
+        if ts - seg_end > IDLE_GAP_SECONDS {
+            active_seconds += (seg_end - seg_start).max(MIN_SEGMENT_ACTIVE_SECONDS);
+            seg_start = ts;
+            seg_end = ts;
+        } else {
+            seg_end = ts;
+        }
+    }
+    if tail_idle <= ACTIVE_TAIL_GRACE_SECONDS {
+        seg_end = now_epoch;
+    }
+    active_seconds += (seg_end - seg_start).max(MIN_SEGMENT_ACTIVE_SECONDS);
+    let active_seconds = active_seconds.min(span_seconds.max(MIN_SEGMENT_ACTIVE_SECONDS));
+    let idle_seconds = (span_seconds - active_seconds).max(0);
+
+    // 速率分母至少 5 分钟，避免刚开局几十秒突发导致每小时外推爆炸。
+    let effective_seconds = active_seconds.max(MIN_BURN_DENOMINATOR_SECONDS);
+    let effective_hours = effective_seconds as f64 / 3600.0;
 
     let total_tokens: u64 = sample.iter().map(|f| f.total_tokens).sum();
+    let total_cost: f64 = sample
+        .iter()
+        .map(|f| {
+            if f.estimated_cost.is_finite() && f.estimated_cost > 0.0 {
+                f.estimated_cost
+            } else {
+                0.0
+            }
+        })
+        .sum();
     let request_count = sample.len() as u64;
 
-    let tokens_per_hour = total_tokens as f64 / span_hours;
-    let requests_per_hour = request_count as f64 / span_hours;
+    let tokens_per_hour = total_tokens as f64 / effective_hours;
+    let requests_per_hour = request_count as f64 / effective_hours;
+    let cost_per_hour = total_cost / effective_hours;
 
-    let confidence = if request_count >= 8 && span_seconds >= 1800 {
+    let confidence = if request_count >= 8 && active_seconds >= 1800 {
         Confidence::High
-    } else if request_count >= 3 {
+    } else if request_count >= 3 && active_seconds >= 180 {
         Confidence::Medium
     } else {
         Confidence::Low
@@ -199,7 +257,11 @@ fn compute_burn_rate(facts: &[MergedRequestFact], now_epoch: i64) -> BurnRate {
     BurnRate {
         tokens_per_hour,
         requests_per_hour,
+        cost_per_hour,
         sample_seconds: span_seconds,
+        active_seconds,
+        idle_seconds,
+        is_active,
         sample_requests: request_count,
         confidence,
     }
@@ -418,6 +480,68 @@ mod tests {
         let snap = build_limit_survival(&facts, now);
         assert_eq!(snap.source_kind, SurvivalSourceKind::Baseline);
         assert!(snap.block.is_some());
+    }
+
+    #[test]
+    fn burn_rate_excludes_idle_gaps_within_sample_window() {
+        let now = 100_000;
+        // 段1：80 分钟前到 60 分钟前（20 分钟活跃，消耗 100_000 tokens）
+        // 中间空闲 45 分钟（> 15 分钟阈值）
+        // 段2：15 分钟前到当前（15 分钟活跃，消耗 75_000 tokens）
+        // 总活跃 = 35 分钟 = 2100s，总 token = 175_000 => 精确活跃速率 = 300_000/h
+        let facts = vec![
+            fact(now - 80 * 60, 25_000),
+            fact(now - 75 * 60, 25_000),
+            fact(now - 70 * 60, 25_000),
+            fact(now - 60 * 60, 25_000),
+            fact(now - 15 * 60, 25_000),
+            fact(now - 10 * 60, 25_000),
+            fact(now - 5 * 60, 15_000),
+            fact(now - 60, 10_000),
+        ];
+        let burn = compute_burn_rate(&facts, now);
+        assert_eq!(burn.active_seconds, 35 * 60);
+        assert_eq!(burn.idle_seconds, 45 * 60);
+        assert!(burn.is_active);
+        assert_eq!(burn.confidence, Confidence::High);
+        assert!((burn.tokens_per_hour - 300_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn burn_rate_caps_short_burst_denominator_and_tracks_trailing_idle() {
+        let now = 100_000;
+        // 30 秒内连发 3 条请求：分母按 5 分钟封底，不会外推成 10M/h 极值
+        let burst = vec![fact(now - 30, 10_000), fact(now - 20, 10_000), fact(now - 10, 10_000)];
+        let burn_burst = compute_burn_rate(&burst, now);
+        assert_eq!(burn_burst.confidence, Confidence::Low);
+        // 30_000 / (300 / 3600) = 360_000/h（而非 30_000 / (30/3600) = 3_600_000/h）
+        assert!((burn_burst.tokens_per_hour - 360_000.0).abs() < 1.0);
+
+        // 停手 30 分钟后：标记 is_active = false，且尾部 30 分钟不计入活跃时长
+        let paused = vec![
+            fact(now - 50 * 60, 20_000),
+            fact(now - 40 * 60, 20_000),
+            fact(now - 30 * 60, 20_000),
+        ];
+        let burn_paused = compute_burn_rate(&paused, now);
+        assert!(!burn_paused.is_active);
+        assert_eq!(burn_paused.active_seconds, 20 * 60);
+        assert_eq!(burn_paused.idle_seconds, 30 * 60);
+        assert!((burn_paused.tokens_per_hour - 180_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn burn_rate_computes_active_cost_per_hour() {
+        let now = 100_000;
+        let mut f1 = fact(now - 30 * 60, 10_000);
+        f1.estimated_cost = 0.5;
+        let mut f2 = fact(now - 15 * 60, 10_000);
+        f2.estimated_cost = 0.5;
+        let mut f3 = fact(now - 60, 10_000);
+        f3.estimated_cost = 0.5;
+        let burn = compute_burn_rate(&[f1, f2, f3], now);
+        // 30 min active, $1.50 total => $3.00/h
+        assert!((burn.cost_per_hour - 3.0).abs() < 1e-6);
     }
 
     #[test]
