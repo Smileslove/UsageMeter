@@ -24,6 +24,7 @@ mod tests {
     async fn test_sessions_query_performance() {
         println!("\n=== 最近会话查询性能测试 ===\n");
 
+        crate::net::HttpClientFactory::init(crate::models::NetworkProxyConfig::default());
         let settings = crate::settings::load_settings_blocking().unwrap_or_default();
 
         // 1. 首次查询最近会话（冷启动）
@@ -78,6 +79,7 @@ mod tests {
     async fn test_recent_requests_query_performance() {
         println!("\n=== 最近请求查询性能测试 ===\n");
 
+        crate::net::HttpClientFactory::init(crate::models::NetworkProxyConfig::default());
         let settings = crate::settings::load_settings_blocking().unwrap_or_default();
         let include_errors = settings.proxy.include_error_requests;
 
@@ -150,6 +152,7 @@ mod tests {
     async fn test_project_stats_query_performance() {
         println!("\n=== 项目统计查询性能测试 ===\n");
 
+        crate::net::HttpClientFactory::init(crate::models::NetworkProxyConfig::default());
         let settings = crate::settings::load_settings_blocking().unwrap_or_default();
 
         // 1. 冷启动查询项目统计
@@ -203,6 +206,7 @@ mod tests {
     async fn test_full_panel_load_sequence() {
         println!("\n=== 模拟用户打开会话面板的完整加载流程 ===\n");
 
+        crate::net::HttpClientFactory::init(crate::models::NetworkProxyConfig::default());
         let settings = crate::settings::load_settings_blocking().unwrap_or_default();
         let include_errors = settings.proxy.include_error_requests;
 
@@ -333,6 +337,7 @@ mod tests {
     async fn test_detailed_breakdown() {
         println!("\n=== 查询链路详细分解 ===\n");
 
+        crate::net::HttpClientFactory::init(crate::models::NetworkProxyConfig::default());
         let settings = crate::settings::load_settings_blocking().unwrap_or_default();
         let include_errors = settings.proxy.include_error_requests;
 
@@ -406,6 +411,7 @@ mod tests {
     async fn test_same_range_concurrent_requests_share_inflight() {
         println!("\n=== 同 range 并发请求（inflight 排队）观测 ===\n");
 
+        crate::net::HttpClientFactory::init(crate::models::NetworkProxyConfig::default());
         let settings = crate::settings::load_settings_blocking().unwrap_or_default();
         let include_errors = settings.proxy.include_error_requests;
         let now = chrono::Utc::now().timestamp();
@@ -529,6 +535,7 @@ mod tests {
         // 与 test_sessions_query_performance 的观测输出。
         println!("\n=== 大数据量压力观测（不可构造临时 DB，降级观测真实数据）===\n");
 
+        crate::net::HttpClientFactory::init(crate::models::NetworkProxyConfig::default());
         let settings = crate::settings::load_settings_blocking().unwrap_or_default();
         let include_errors = settings.proxy.include_error_requests;
 

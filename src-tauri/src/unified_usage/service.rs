@@ -140,6 +140,8 @@ static MERGED_SESSIONS_CACHE: OnceLock<Mutex<Vec<SessionDerivedCacheEntry>>> = O
 static MERGED_SESSION_DETAILS_CACHE: OnceLock<Mutex<Vec<SessionDetailCacheEntry>>> =
     OnceLock::new();
 static MERGED_PROJECTS_CACHE: OnceLock<Mutex<Vec<ProjectDerivedCacheEntry>>> = OnceLock::new();
+static LAST_PASSIVE_ATTRIBUTION_CHECK_MS: OnceLock<Mutex<i64>> = OnceLock::new();
+const PASSIVE_ATTRIBUTION_QUERY_THROTTLE_MS: i64 = 5_000;
 // 概览 6 个时间窗口 + 统计页 7 个预设可能同时驻留，8 条会互相挤出，提高到 16。
 const MERGED_REQUEST_FACTS_CACHE_CAPACITY: usize = 16;
 const HOT_MERGED_REQUEST_FACTS_CACHE_CAPACITY: usize = 4;
@@ -187,6 +189,11 @@ pub(crate) fn clear_runtime_caches() {
     merged_sessions_cache().lock().unwrap().clear();
     merged_session_details_cache().lock().unwrap().clear();
     merged_projects_cache().lock().unwrap().clear();
+    if let Some(cell) = LAST_PASSIVE_ATTRIBUTION_CHECK_MS.get() {
+        if let Ok(mut guard) = cell.lock() {
+            *guard = 0;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1244,9 +1251,22 @@ async fn get_merged_request_facts_with_db(
     include_errors: bool,
 ) -> Result<(Arc<Vec<MergedRequestFact>>, MergedCoverage), String> {
     // A route change invalidates only derived attribution. Raw scanner facts stay untouched.
-    if local_db
-        .observe_passive_attribution(settings, chrono::Utc::now().timestamp_millis())
-        .unwrap_or(false)
+    // 节流（5s）：避免每次热缓存查询都重复读 Keychain 与 5 个工具的认证配置文件（原耗时 25–39ms/次）。
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let should_observe = {
+        let cell = LAST_PASSIVE_ATTRIBUTION_CHECK_MS.get_or_init(|| Mutex::new(0));
+        let mut last = cell.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == 0 || now_ms.saturating_sub(*last) >= PASSIVE_ATTRIBUTION_QUERY_THROTTLE_MS {
+            *last = now_ms;
+            true
+        } else {
+            false
+        }
+    };
+    if should_observe
+        && local_db
+            .observe_passive_attribution(settings, now_ms)
+            .unwrap_or(false)
     {
         clear_runtime_caches();
     }

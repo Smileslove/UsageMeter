@@ -26,6 +26,7 @@ const COLD_TARGET: Duration = Duration::from_secs(2);
 const WARM_TARGET: Duration = Duration::from_millis(200);
 
 fn load_settings() -> AppSettings {
+    crate::net::HttpClientFactory::init(crate::models::NetworkProxyConfig::default());
     crate::settings::load_settings_blocking().unwrap_or_default()
 }
 
