@@ -20,7 +20,7 @@ impl LocalUsageDatabase {
 
     pub(super) fn migrate_schema(conn: &Connection) -> Result<(), String> {
         let schema_version = Self::load_schema_version(conn)?;
-        if schema_version >= 38 {
+        if schema_version >= 39 {
             return Ok(());
         }
         let mut cleared_runtime_caches = false;
@@ -1212,6 +1212,31 @@ impl LocalUsageDatabase {
             Self::upsert_sync_state(&tx, "schema_version", "38", chrono::Utc::now().timestamp())?;
             tx.commit()
                 .map_err(|_| "ERR_DEEPSEEK_ATTRIBUTION_MIGRATION".to_string())?;
+            cleared_runtime_caches = true;
+        }
+
+        if schema_version < 39 {
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|e| format!("Failed to start v39 migration: {e}"))?;
+            Self::add_column_if_missing(&tx, "local_request_facts", "duration_ms", "INTEGER")?;
+            Self::add_column_if_missing(&tx, "local_request_facts", "ttft_ms", "INTEGER")?;
+            Self::add_column_if_missing(
+                &tx,
+                "local_request_facts",
+                "output_tokens_per_second",
+                "REAL",
+            )?;
+            tx.execute(
+                "UPDATE local_source_files SET fingerprint = ''
+                 WHERE tool IN ('codex', 'claude_code', 'gemini', 'opencode')",
+                [],
+            )
+            .map_err(|e| format!("Failed to invalidate source fingerprints in v39: {e}"))?;
+            Self::clear_unified_materialization_tx(&tx, chrono::Utc::now().timestamp())?;
+            Self::upsert_sync_state(&tx, "schema_version", "39", chrono::Utc::now().timestamp())?;
+            tx.commit()
+                .map_err(|e| format!("Failed to commit v39 migration: {e}"))?;
             cleared_runtime_caches = true;
         }
 

@@ -49,7 +49,14 @@ pub(in crate::session) fn extract_model(json: &Value) -> Option<String> {
     Some(model.to_string())
 }
 
+/// 本地日志估算单次请求耗时的上限（2 小时），超过则视为会话空闲间隔而非单次推理耗时。
+pub(in crate::session) const MAX_LOCAL_REQUEST_DURATION_MS: u64 = 2 * 60 * 60 * 1000;
+
 pub(in crate::session) fn extract_timestamp(json: &Value) -> Option<i64> {
+    extract_timestamp_ms(json).map(|ms| ms / 1000)
+}
+
+pub(in crate::session) fn extract_timestamp_ms(json: &Value) -> Option<i64> {
     let ts = json
         .get("timestamp")
         .or_else(|| json.get("createdAt"))
@@ -60,17 +67,52 @@ pub(in crate::session) fn extract_timestamp(json: &Value) -> Option<i64> {
     let ts = ts?;
     if let Some(num) = ts.as_u64() {
         return Some(if num > 10_000_000_000 {
-            (num / 1000) as i64
-        } else {
             num as i64
+        } else {
+            (num as i64).saturating_mul(1000)
         });
     }
     if let Some(text) = ts.as_str() {
         if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(text) {
-            return Some(dt.timestamp());
+            return Some(dt.timestamp_millis());
         }
     }
     None
+}
+
+/// 根据两个毫秒时间戳估算单次本地请求耗时；仅接受 `(0, 2h]` 范围内的正间隔。
+pub(in crate::session) fn bounded_duration_ms(start_ms: Option<i64>, end_ms: Option<i64>) -> Option<u64> {
+    let diff = end_ms?.checked_sub(start_ms?)?;
+    if diff <= 0 {
+        return None;
+    }
+    let duration_ms = diff as u64;
+    (duration_ms <= MAX_LOCAL_REQUEST_DURATION_MS).then_some(duration_ms)
+}
+
+/// 估算本地请求的输出速率（tokens/s）。
+///
+/// - 当具备精确首字延迟 `ttft_ms`（且小于 `duration_ms`）时，以解码时长
+///   `duration_ms - ttft_ms` 计算真实生成速率；
+/// - 否则以总耗时 `duration_ms` 计算速率下限（与 Magpie Floor 口径一致）。
+pub(in crate::session) fn estimate_local_output_tps(
+    output_tokens: u64,
+    duration_ms: Option<u64>,
+    ttft_ms: Option<u64>,
+) -> Option<f64> {
+    if output_tokens == 0 {
+        return None;
+    }
+    let duration_ms = duration_ms.filter(|&ms| ms > 0 && ms <= MAX_LOCAL_REQUEST_DURATION_MS)?;
+    let effective_ms = match ttft_ms {
+        Some(ttft) if ttft > 0 && ttft < duration_ms => duration_ms - ttft,
+        _ => duration_ms,
+    };
+    if effective_ms == 0 {
+        return None;
+    }
+    let tps = output_tokens as f64 / (effective_ms as f64 / 1000.0);
+    (tps.is_finite() && tps > 0.0).then_some(tps)
 }
 
 pub(in crate::session) fn truncate_string(value: &str, max_len: usize) -> String {

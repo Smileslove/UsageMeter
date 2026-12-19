@@ -128,6 +128,7 @@ fn parse_message_snapshot_with_role(
         return None;
     }
     let timestamp_sec = timestamp_ms / 1000;
+    let duration_ms = extract_opencode_duration_ms(data);
 
     let provider_id = data
         .get("providerID")
@@ -180,6 +181,7 @@ fn parse_message_snapshot_with_role(
         cache_read_tokens,
         total_tokens,
         explicit_cost,
+        duration_ms,
         source_kind,
     })
 }
@@ -231,6 +233,18 @@ fn extract_opencode_timestamp_ms(data: &Value) -> Option<i64> {
         .and_then(|value| value.as_i64())
         .unwrap_or(0);
     (completed > 0).then_some(completed)
+}
+
+fn extract_opencode_duration_ms(data: &Value) -> Option<u64> {
+    let created = data
+        .pointer("/time/created")
+        .and_then(|value| value.as_i64())
+        .filter(|&v| v > 0)?;
+    let completed = data
+        .pointer("/time/completed")
+        .and_then(|value| value.as_i64())
+        .filter(|&v| v > 0)?;
+    crate::session::shared::bounded_duration_ms(Some(created), Some(completed))
 }
 
 fn to_non_negative_u64(value: &Value) -> u64 {

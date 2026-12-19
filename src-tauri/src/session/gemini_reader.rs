@@ -6,7 +6,8 @@
 
 use super::meta::{LocalRequestRecord, SessionFile, SessionMeta};
 use super::shared::{
-    extract_project_name, extract_timestamp, parse_u64_from_value, truncate_string,
+    bounded_duration_ms, estimate_local_output_tps, extract_project_name, extract_timestamp_ms,
+    parse_u64_from_value, truncate_string,
 };
 use super::source::{ParsedSessionData, SessionSource, SourceSnapshot, SourceUpdateMode};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -205,8 +206,11 @@ pub(super) fn parse_gemini_session_file(
             continue;
         };
 
+        let mut last_asked_ms: Option<i64> = None;
+
         for message in messages {
-            if let Some(ts) = extract_timestamp(message) {
+            let ts_ms = extract_timestamp_ms(message);
+            if let Some(ts) = ts_ms.map(|ms| ms / 1000) {
                 earliest_timestamp = Some(
                     earliest_timestamp
                         .map(|current| current.min(ts))
@@ -222,6 +226,9 @@ pub(super) fn parse_gemini_session_file(
             let msg_type = message.get("type").and_then(|value| value.as_str());
 
             if msg_type == Some("user") || msg_type == Some("human") {
+                if ts_ms.is_some() {
+                    last_asked_ms = ts_ms;
+                }
                 if let Some(text) = extract_gemini_user_text(message) {
                     if !is_gemini_system_message(&text) {
                         if first_user_message.is_none() {
@@ -260,7 +267,13 @@ pub(super) fn parse_gemini_session_file(
                 models_set.insert(model.clone());
             }
 
-            let timestamp = extract_timestamp(message).unwrap_or(session.last_modified);
+            let timestamp = ts_ms.map(|ms| ms / 1000).unwrap_or(session.last_modified);
+            let duration_ms = bounded_duration_ms(last_asked_ms, ts_ms);
+            let output_tokens_per_second =
+                estimate_local_output_tps(tokens.output, duration_ms, None);
+            if ts_ms.is_some() {
+                last_asked_ms = ts_ms;
+            }
 
             let message_id = message
                 .get("id")
@@ -285,6 +298,8 @@ pub(super) fn parse_gemini_session_file(
                 total_tokens,
                 model,
                 is_subagent: false,
+                duration_ms,
+                output_tokens_per_second,
                 ..Default::default()
             };
 

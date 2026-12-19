@@ -219,6 +219,16 @@ pub struct LocalRequestRecord {
     /// None 视为"未知/仍存在"。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_file_present: Option<bool>,
+    /// 单次请求耗时（毫秒）：Codex 单请求 turn 取 `task_complete.duration_ms`，
+    /// 其余本地日志取输入/回复时间戳差值估算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// 首字延迟（毫秒）：仅在本地日志明确记录（如 Codex `task_complete.time_to_first_token_ms`）时填充。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    /// 输出速率（tokens/s）：有 `ttft_ms` 时为解码速率，否则为基于 `duration_ms` 的速率下限估算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens_per_second: Option<f64>,
 }
 
 fn default_request_count() -> u64 {

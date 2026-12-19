@@ -5,7 +5,8 @@
 
 use super::meta::{LocalRequestRecord, SessionFile, SessionMeta};
 use super::shared::{
-    extract_project_name, extract_timestamp, parse_u64_from_value, truncate_string,
+    bounded_duration_ms, estimate_local_output_tps, extract_project_name, extract_timestamp,
+    extract_timestamp_ms, parse_u64_from_value, truncate_string,
 };
 use super::source::{ParsedSessionData, SessionSource, SourceSnapshot, SourceUpdateMode};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -327,6 +328,12 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
         // emitted for the same turn so hybrid rollouts never double-count.
         let mut pending_record_raw: Option<CodexCumulativeTokens> = None;
         let mut pending_count_entry: Option<(usize, CodexCumulativeTokens)> = None;
+        // Track request timing: Codex `task_complete` gives exact `duration_ms` and
+        // `time_to_first_token_ms` for single-call turns; otherwise estimate duration
+        // from the last input/turn boundary timestamp to the response timestamp.
+        let mut last_asked_ms: Option<i64> = None;
+        let mut current_turn_id: Option<String> = None;
+        let mut turn_calls: HashMap<String, (usize, usize)> = HashMap::new();
 
         let Some(reader) = open_codex_rollout_reader(Path::new(transcript_path)) else {
             continue;
@@ -337,7 +344,10 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                 continue;
             };
 
-            let ts = extract_timestamp(&json).unwrap_or(session.last_modified);
+            let ts_ms = extract_timestamp_ms(&json);
+            let ts = ts_ms
+                .map(|ms| ms / 1000)
+                .unwrap_or(session.last_modified);
             earliest_timestamp = Some(
                 earliest_timestamp
                     .map(|current| current.min(ts))
@@ -384,6 +394,14 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                     pending_record_raw = None;
                     pending_count_entry = None;
                     if let Some(payload) = json.get("payload") {
+                        if let Some(turn_id) = payload
+                            .get("turn_id")
+                            .and_then(|value| value.as_str())
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                        {
+                            current_turn_id = Some(turn_id.to_string());
+                        }
                         if cwd_found.is_none() {
                             cwd_found = payload
                                 .get("cwd")
@@ -454,10 +472,24 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                     if total_tokens == 0 {
                         continue;
                     }
+                    let turn_id = payload
+                        .get("turn_id")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| current_turn_id.clone());
+                    let duration_ms = bounded_duration_ms(last_asked_ms, ts_ms);
+                    let output_tokens_per_second =
+                        estimate_local_output_tps(normalized.output, duration_ms, None);
+                    if ts_ms.is_some() {
+                        last_asked_ms = ts_ms;
+                    }
                     event_index += 1;
                     let message_id = response_id
                         .map(|resp_id| format!("codex:{}:resp:{}", session.session_id, resp_id))
                         .unwrap_or_else(|| format!("codex:{}:{}", session.session_id, event_index));
+                    let inserted_idx = requests.len();
                     requests.push(LocalRequestRecord {
                         session_id: session.session_id.clone(),
                         tool: session.tool.clone(),
@@ -471,8 +503,16 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                         total_tokens,
                         model: current_model.clone(),
                         is_subagent: is_subagent_file,
+                        duration_ms,
+                        output_tokens_per_second,
                         ..Default::default()
                     });
+                    if let Some(tid) = turn_id {
+                        turn_calls
+                            .entry(tid)
+                            .and_modify(|(count, _)| *count += 1)
+                            .or_insert((1, inserted_idx));
+                    }
                     pending_record_raw = Some(raw_usage);
                 }
                 "compacted" => {
@@ -541,11 +581,22 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                 }
                 "response_item" => {
                     if let Some(payload) = json.get("payload") {
-                        if payload.get("type").and_then(|value| value.as_str()) == Some("message") {
+                        let item_type = payload.get("type").and_then(|value| value.as_str());
+                        if matches!(
+                            item_type,
+                            Some("function_call_output" | "custom_tool_call_output")
+                        ) && ts_ms.is_some()
+                        {
+                            last_asked_ms = ts_ms;
+                        }
+                        if item_type == Some("message") {
                             let role = payload.get("role").and_then(|value| value.as_str());
                             if role == Some("user") {
                                 pending_record_raw = None;
                                 pending_count_entry = None;
+                                if ts_ms.is_some() {
+                                    last_asked_ms = ts_ms;
+                                }
                             }
                             let text =
                                 extract_codex_response_item_text(payload).unwrap_or_default();
@@ -582,8 +633,54 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                             if is_subagent_file {
                                 subagent_usage_started = true;
                             }
+                            if let Some(turn_id) = payload
+                                .get("turn_id")
+                                .and_then(|value| value.as_str())
+                                .map(str::trim)
+                                .filter(|value| !value.is_empty())
+                            {
+                                current_turn_id = Some(turn_id.to_string());
+                            }
+                            if ts_ms.is_some() {
+                                last_asked_ms = ts_ms;
+                            }
                             pending_record_raw = None;
                             pending_count_entry = None;
+                            continue;
+                        }
+                        Some("task_complete") => {
+                            let turn_id = payload
+                                .get("turn_id")
+                                .and_then(|value| value.as_str())
+                                .map(str::trim)
+                                .filter(|value| !value.is_empty())
+                                .map(str::to_string)
+                                .or_else(|| current_turn_id.clone());
+                            if let Some(tid) = turn_id {
+                                if let Some(&(1, first_idx)) = turn_calls.get(&tid) {
+                                    let exact_duration = payload
+                                        .get("duration_ms")
+                                        .and_then(parse_u64_from_value)
+                                        .filter(|&v| v > 0);
+                                    let exact_ttft = payload
+                                        .get("time_to_first_token_ms")
+                                        .and_then(parse_u64_from_value)
+                                        .filter(|&v| v > 0);
+                                    if let Some(req) = requests.get_mut(first_idx) {
+                                        if let Some(dur) = exact_duration {
+                                            req.duration_ms = Some(dur);
+                                        }
+                                        if let Some(ttft) = exact_ttft {
+                                            req.ttft_ms = Some(ttft);
+                                        }
+                                        req.output_tokens_per_second = estimate_local_output_tps(
+                                            req.output_tokens,
+                                            req.duration_ms,
+                                            req.ttft_ms,
+                                        );
+                                    }
+                                }
+                            }
                             continue;
                         }
                         Some("thread_settings_applied") => {
@@ -610,6 +707,9 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                         Some("user_message") => {
                             pending_record_raw = None;
                             pending_count_entry = None;
+                            if ts_ms.is_some() {
+                                last_asked_ms = ts_ms;
+                            }
                             if !is_subagent_file {
                                 if let Some(text) =
                                     payload.get("message").and_then(|value| value.as_str())
@@ -718,6 +818,12 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                         continue;
                     }
 
+                    let duration_ms = bounded_duration_ms(last_asked_ms, ts_ms);
+                    let output_tokens_per_second =
+                        estimate_local_output_tps(normalized.output, duration_ms, None);
+                    if ts_ms.is_some() {
+                        last_asked_ms = ts_ms;
+                    }
                     event_index += 1;
 
                     let inserted_idx = requests.len();
@@ -734,8 +840,16 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                         total_tokens,
                         model: current_model.clone(),
                         is_subagent: is_subagent_file,
+                        duration_ms,
+                        output_tokens_per_second,
                         ..Default::default()
                     });
+                    if let Some(tid) = current_turn_id.clone() {
+                        turn_calls
+                            .entry(tid)
+                            .and_modify(|(count, _)| *count += 1)
+                            .or_insert((1, inserted_idx));
+                    }
                     pending_count_entry = Some((inserted_idx, delta));
                 }
                 _ => {}
@@ -1556,5 +1670,51 @@ mod tests {
         assert_eq!(data.requests[0].input_tokens, 60);
         assert_eq!(data.requests[0].cache_read_tokens, 20);
         assert_eq!(data.requests[0].output_tokens, 15);
+    }
+
+    #[test]
+    fn test_parse_codex_extracts_exact_task_complete_ttft_and_estimated_floor_speed() {
+        let temp = tempdir().unwrap();
+        let rollout_path = temp.path().join("rollout-timing.jsonl");
+        let mut file = fs::File::create(&rollout_path).unwrap();
+        for line in [
+            serde_json::json!({"timestamp":"2026-10-01T10:00:00.000Z","type":"session_meta","payload":{"id":"timing-1","cwd":"/work/app"}}),
+            // Turn 1: single model call -> task_complete provides exact duration_ms & time_to_first_token_ms
+            serde_json::json!({"timestamp":"2026-10-01T10:00:01.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn_1"}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:01.100Z","type":"turn_context","payload":{"turn_id":"turn_1","model":"gpt-5.4-codex"}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:04.000Z","type":"token_usage_record","payload":{"turn_id":"turn_1","response_id":"resp_t1","usage":{"input_tokens":100,"output_tokens":200}}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:04.050Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn_1","duration_ms":2500,"time_to_first_token_ms":500}}),
+            // Turn 2: two model calls -> task_complete must NOT overwrite per-call TTFT; use timestamp-derived floor speed
+            serde_json::json!({"timestamp":"2026-10-01T10:00:10.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn_2"}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:12.000Z","type":"token_usage_record","payload":{"turn_id":"turn_2","response_id":"resp_t2_a","usage":{"input_tokens":100,"output_tokens":100}}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:13.000Z","type":"response_item","payload":{"type":"function_call_output","output":"ok"}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:15.000Z","type":"token_usage_record","payload":{"turn_id":"turn_2","response_id":"resp_t2_b","usage":{"input_tokens":120,"output_tokens":80}}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:15.100Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn_2","duration_ms":5100,"time_to_first_token_ms":400}}),
+        ] {
+            writeln!(file, "{line}").unwrap();
+        }
+
+        let path = rollout_path.to_string_lossy().to_string();
+        let data = parse_codex_session_file(&make_codex_session(
+            "codex::timing-1",
+            "app",
+            vec![path],
+        ));
+
+        assert_eq!(data.requests.len(), 3);
+        // Turn 1: exact duration=2500ms, ttft=500ms -> decode=2000ms -> 200 tok / 2s = 100.0 tok/s
+        assert_eq!(data.requests[0].duration_ms, Some(2500));
+        assert_eq!(data.requests[0].ttft_ms, Some(500));
+        assert!((data.requests[0].output_tokens_per_second.unwrap() - 100.0).abs() < 1e-6);
+
+        // Turn 2 call A: 10:00:10 -> 10:00:12 = 2000ms, no TTFT -> floor speed = 100 / 2s = 50.0 tok/s
+        assert_eq!(data.requests[1].duration_ms, Some(2000));
+        assert_eq!(data.requests[1].ttft_ms, None);
+        assert!((data.requests[1].output_tokens_per_second.unwrap() - 50.0).abs() < 1e-6);
+
+        // Turn 2 call B: 10:00:13 (tool output) -> 10:00:15 = 2000ms, no TTFT -> floor speed = 80 / 2s = 40.0 tok/s
+        assert_eq!(data.requests[2].duration_ms, Some(2000));
+        assert_eq!(data.requests[2].ttft_ms, None);
+        assert!((data.requests[2].output_tokens_per_second.unwrap() - 40.0).abs() < 1e-6);
     }
 }

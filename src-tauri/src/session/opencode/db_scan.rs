@@ -590,6 +590,7 @@ mod tests {
             cache_read_tokens: 0,
             total_tokens: 2,
             explicit_cost: None,
+            duration_ms: None,
             source_kind: "test",
         }
     }

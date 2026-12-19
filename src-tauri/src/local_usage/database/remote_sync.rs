@@ -567,6 +567,7 @@ impl LocalUsageDatabase {
                 request_key: request_key.filter(|v| !v.trim().is_empty()),
                 source_file_present: None,
                 reasoning_tokens: 0,
+                ..Default::default()
             })
         };
         let mut result = Vec::new();

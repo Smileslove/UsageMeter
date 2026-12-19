@@ -118,6 +118,7 @@ pub(in crate::session) struct OpenCodeMessageSnapshot {
     pub cache_read_tokens: u64,
     pub total_tokens: u64,
     pub explicit_cost: Option<f64>,
+    pub duration_ms: Option<u64>,
     pub source_kind: &'static str,
 }
 

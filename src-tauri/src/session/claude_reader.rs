@@ -4,7 +4,8 @@
 
 use super::meta::{LocalRequestRecord, SessionFile, SessionMeta};
 use super::shared::{
-    extract_model, extract_project_name, extract_timestamp, extract_u64_by_keys, truncate_string,
+    bounded_duration_ms, estimate_local_output_tps, extract_model, extract_project_name,
+    extract_timestamp_ms, extract_u64_by_keys, truncate_string,
 };
 use super::source::{ParsedSessionData, SessionSource, SourceSnapshot, SourceUpdateMode};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -222,13 +223,15 @@ pub(super) fn parse_claude_session_file(
         // copied parent replies until the fork's first user prompt. Skip those
         // copied replies to avoid double-counting parent usage.
         let mut fork_head = false;
+        let mut last_asked_ms: Option<i64> = None;
 
         for line in reader.lines().map_while(Result::ok) {
             let Ok(json) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
             };
 
-            if let Some(ts) = extract_claude_timestamp(&json) {
+            let ts_ms = extract_claude_timestamp_ms(&json);
+            if let Some(ts) = ts_ms.map(|ms| ms / 1000) {
                 earliest_timestamp = Some(
                     earliest_timestamp
                         .map(|current| current.min(ts))
@@ -248,6 +251,9 @@ pub(super) fn parse_claude_session_file(
             }
             if msg_type == Some("user") || msg_type == Some("human") {
                 fork_head = false;
+                if ts_ms.is_some() {
+                    last_asked_ms = ts_ms;
+                }
             }
 
             if is_primary {
@@ -326,9 +332,13 @@ pub(super) fn parse_claude_session_file(
                 }
             }
 
-            let Some(request) = extract_request_record(&json, session, is_subagent) else {
+            let Some(mut request) = extract_request_record(&json, session, is_subagent) else {
                 continue;
             };
+            let duration_ms = bounded_duration_ms(last_asked_ms, ts_ms);
+            request.record.duration_ms = duration_ms;
+            request.record.output_tokens_per_second =
+                estimate_local_output_tps(request.record.output_tokens, duration_ms, None);
             let request_key = resolve_claude_request_key(&request_map, &request);
             request_map
                 .entry(request_key)
@@ -587,11 +597,15 @@ fn extract_claude_model(json: &serde_json::Value) -> Option<String> {
         .and_then(|message| extract_model(&serde_json::json!({ "message": message })))
 }
 
-fn extract_claude_timestamp(json: &serde_json::Value) -> Option<i64> {
-    extract_timestamp(json).or_else(|| {
+fn extract_claude_timestamp_ms(json: &serde_json::Value) -> Option<i64> {
+    extract_timestamp_ms(json).or_else(|| {
         json.pointer("/data/message/timestamp")
-            .and_then(|value| extract_timestamp(&serde_json::json!({ "timestamp": value })))
+            .and_then(|value| extract_timestamp_ms(&serde_json::json!({ "timestamp": value })))
     })
+}
+
+fn extract_claude_timestamp(json: &serde_json::Value) -> Option<i64> {
+    extract_claude_timestamp_ms(json).map(|ms| ms / 1000)
 }
 
 fn extract_bool(json: &serde_json::Value, key: &str) -> bool {

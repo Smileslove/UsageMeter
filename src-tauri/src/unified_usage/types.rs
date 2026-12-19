@@ -1304,11 +1304,12 @@ impl MergedRequestFact {
             estimated_cost: record.explicit_estimated_cost.unwrap_or(cost).max(0.0),
             estimated: meta.map(|m| m.estimated).unwrap_or(false),
             coverage_origin: CoverageOrigin::LocalOnly,
-            // Local transcript requests are treated as successful; no proxy performance fields available.
+            // Local transcript requests are treated as successful; carry local timing
+            // metrics (e.g., Codex task_complete exact TTFT/duration or timestamp-derived estimates).
             status_code: Some(200),
-            duration_ms: None,
-            output_tokens_per_second: None,
-            ttft_ms: None,
+            duration_ms: record.duration_ms,
+            output_tokens_per_second: record.output_tokens_per_second,
+            ttft_ms: record.ttft_ms,
             // local 无 source 维度——明确标 None 表示「未识别来源」桶
             source_label: None,
             attribution_source_id: None,
@@ -1474,9 +1475,13 @@ impl MergedRequestFact {
             estimated: meta.map(|m| m.estimated).unwrap_or(false),
             coverage_origin: CoverageOrigin::MergedProxyPreferred,
             status_code: Some(proxy.status_code),
-            duration_ms: Some(proxy.duration_ms),
-            output_tokens_per_second: proxy.output_tokens_per_second,
-            ttft_ms: proxy.ttft_ms,
+            duration_ms: (proxy.duration_ms > 0)
+                .then_some(proxy.duration_ms)
+                .or(local.duration_ms),
+            output_tokens_per_second: proxy
+                .output_tokens_per_second
+                .or(local.output_tokens_per_second),
+            ttft_ms: proxy.ttft_ms.or(local.ttft_ms),
             // 同一请求 proxy 也有 → source 标签从 proxy 派生
             source_label: derive_source_label(
                 proxy.api_key_prefix.as_deref(),
@@ -1722,6 +1727,26 @@ mod tests {
         assert_eq!(fact.ttft_ms, None);
         assert_eq!(fact.output_tokens_per_second, None);
         assert!(fact.api_key_prefix.is_none());
+    }
+
+    #[test]
+    fn local_only_preserves_local_timing_and_merge_prefers_proxy_timing() {
+        let mut local = local_with(100, 200, 50, 60, "sess", 1_700_000_000);
+        local.duration_ms = Some(2_500);
+        local.ttft_ms = Some(500);
+        local.output_tokens_per_second = Some(100.0);
+
+        let local_fact = MergedRequestFact::from_local(&local, None, 0.05);
+        assert_eq!(local_fact.duration_ms, Some(2_500));
+        assert_eq!(local_fact.ttft_ms, Some(500));
+        assert_eq!(local_fact.output_tokens_per_second, Some(100.0));
+
+        let proxy = proxy_with(100, 200, 50, 60, 0.05, false);
+        let merged = MergedRequestFact::merge_proxy_preferred(&proxy, &local, None, 0.05);
+        // Proxy measured values take precedence over local estimates.
+        assert_eq!(merged.duration_ms, Some(5_000));
+        assert_eq!(merged.ttft_ms, Some(800));
+        assert_eq!(merged.output_tokens_per_second, Some(20.0));
     }
 
     #[test]

@@ -895,10 +895,11 @@ impl LocalUsageDatabase {
                         request_id, session_id, tool, project_key, timestamp, message_id, dedupe_key,
                         request_key, model, input_tokens, output_tokens, reasoning_tokens,
                         cache_create_tokens, cache_read_tokens, total_tokens, request_count,
-                        explicit_estimated_cost, source_offset, event_index, is_subagent,
+                        explicit_estimated_cost, duration_ms, ttft_ms, output_tokens_per_second,
+                        source_offset, event_index, is_subagent,
                         raw_event_kind, sync_version, created_at, source_file_path, source_file_present, provider_evidence
                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                              ?16, ?17, NULL, ?18, ?19, 'request', 1, ?20, ?21, 1, ?22)
+                              ?16, ?17, ?23, ?24, ?25, NULL, ?18, ?19, 'request', 1, ?20, ?21, 1, ?22)
                     ON CONFLICT(tool, dedupe_key) DO UPDATE SET
                         provider_evidence = excluded.provider_evidence,
                         session_id = excluded.session_id,
@@ -915,6 +916,9 @@ impl LocalUsageDatabase {
                         total_tokens = excluded.total_tokens,
                         request_count = excluded.request_count,
                         explicit_estimated_cost = excluded.explicit_estimated_cost,
+                        duration_ms = excluded.duration_ms,
+                        ttft_ms = excluded.ttft_ms,
+                        output_tokens_per_second = excluded.output_tokens_per_second,
                         event_index = excluded.event_index,
                         is_subagent = excluded.is_subagent,
                         sync_version = sync_version + 1,
@@ -935,6 +939,9 @@ impl LocalUsageDatabase {
                        OR local_request_facts.total_tokens != excluded.total_tokens
                        OR local_request_facts.request_count != excluded.request_count
                        OR local_request_facts.explicit_estimated_cost IS NOT excluded.explicit_estimated_cost
+                       OR local_request_facts.duration_ms IS NOT excluded.duration_ms
+                       OR local_request_facts.ttft_ms IS NOT excluded.ttft_ms
+                       OR local_request_facts.output_tokens_per_second IS NOT excluded.output_tokens_per_second
                        OR local_request_facts.event_index IS NOT excluded.event_index
                        OR local_request_facts.is_subagent != excluded.is_subagent
                        OR local_request_facts.source_file_path IS NOT excluded.source_file_path
@@ -962,7 +969,10 @@ impl LocalUsageDatabase {
                         now,
                         file_path.as_str(),
                         request.provider_evidence.as_ref().map(serde_json::to_string).transpose()
-                            .map_err(|_| "ERR_DEEPSEEK_EVIDENCE_INVALID")?
+                            .map_err(|_| "ERR_DEEPSEEK_EVIDENCE_INVALID")?,
+                        request.duration_ms.map(|v| v as i64),
+                        request.ttft_ms.map(|v| v as i64),
+                        request.output_tokens_per_second
                     ],
                 )
                 .map_err(|e| format!("Failed to upsert local request fact: {}", e))?;

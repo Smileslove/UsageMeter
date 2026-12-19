@@ -172,6 +172,13 @@ fn build_single_session_data(
             Some(format!("{}:{}", TOOL_OPENCODE, snapshot.raw_message_id))
         };
 
+        let duration_ms = snapshot.duration_ms;
+        let output_tokens_per_second = crate::session::shared::estimate_local_output_tps(
+            snapshot.output_tokens,
+            duration_ms,
+            None,
+        );
+
         requests.push(LocalRequestRecord {
             provider_evidence: None,
             session_id: canonical_session_id.to_string(),
@@ -191,6 +198,9 @@ fn build_single_session_data(
             request_key,
             explicit_estimated_cost: snapshot.explicit_cost,
             source_file_present: Some(true),
+            duration_ms,
+            ttft_ms: None,
+            output_tokens_per_second,
         });
     }
 
