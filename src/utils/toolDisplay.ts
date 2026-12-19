@@ -3,6 +3,7 @@ import { t } from '../i18n'
 import { getFamilyForTool, getFamilyHead, getVariantLabel } from '../toolFamilies'
 
 const FALLBACK_TOOL_NAMES: Record<string, string> = {
+  antigravity: 'Antigravity',
   copilot: 'GitHub Copilot CLI',
   pi: 'Pi Agent',
 }

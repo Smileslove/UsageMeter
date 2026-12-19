@@ -114,7 +114,7 @@ impl SessionSource for AntigravitySource {
     }
 
     fn parse(&self, session: &SessionFile) -> Result<ParsedSessionData, String> {
-        let (meta, requests) = parse_antigravity_session_file(session);
+        let (meta, requests) = parse_antigravity_session_file(session)?;
         Ok(ParsedSessionData { meta, requests })
     }
 }
@@ -226,9 +226,9 @@ fn collect_antigravity_sessions_from_roots(roots: &[AntigravityRoot]) -> Vec<Ses
             continue;
         }
 
-        // conversation_summaries.db 的元信息纳入指纹，确保标题/工作区变更触发重解析
-        let summaries_stamp = file_stamp(&root.path.join("conversation_summaries.db"));
-        let summaries_wal_stamp = file_stamp(&root.path.join("conversation_summaries.db-wal"));
+        // 按会话单独读取 conversation_summaries.db 摘要指纹，避免单个会话更新导致全量缓存失效
+        let summary_fingerprints =
+            load_conversation_summary_fingerprints(&root.path.join("conversation_summaries.db"));
 
         for (conv_id, entry) in by_conv {
             let scoped_id = if root.scope.is_empty() {
@@ -243,8 +243,11 @@ fn collect_antigravity_sessions_from_roots(roots: &[AntigravityRoot]) -> Vec<Ses
             let mut last_modified = 0i64;
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             session_id.hash(&mut hasher);
-            summaries_stamp.hash(&mut hasher);
-            summaries_wal_stamp.hash(&mut hasher);
+            summary_fingerprints
+                .get(&conv_id)
+                .copied()
+                .unwrap_or(0)
+                .hash(&mut hasher);
 
             if let Some(db_path) = &entry.db_path {
                 let db_stamp = file_stamp(db_path);
@@ -317,22 +320,22 @@ fn file_stamp(path: &Path) -> (u64, i64) {
     (size, mtime_ns)
 }
 
-fn open_sqlite_readonly(path: &Path) -> Option<Connection> {
+fn open_sqlite_readonly(path: &Path) -> Result<Connection, String> {
     if !path.is_file() {
-        return None;
+        return Err(format!("sqlite database not found: {}", path.display()));
     }
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .ok()?;
+    .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
     let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
-    Some(conn)
+    Ok(conn)
 }
 
 pub(super) fn parse_antigravity_session_file(
     session: &SessionFile,
-) -> (SessionMeta, Vec<LocalRequestRecord>) {
+) -> Result<(SessionMeta, Vec<LocalRequestRecord>), String> {
     let mut db_path: Option<PathBuf> = None;
     let mut transcript_path: Option<PathBuf> = None;
 
@@ -359,15 +362,30 @@ pub(super) fn parse_antigravity_session_file(
         .and_then(|root| read_conversation_summary(&root.join("conversation_summaries.db"), &raw_conv_id))
         .unwrap_or_default();
 
-    let db_data = db_path
-        .as_deref()
-        .and_then(read_conversation_db)
-        .unwrap_or_default();
+    let mut db_error: Option<String> = None;
+    let db_data = match db_path.as_deref() {
+        Some(path) => match read_conversation_db(path) {
+            Ok(data) => data,
+            Err(err) => {
+                db_error = Some(err);
+                DbConversationData::default()
+            }
+        },
+        None => DbConversationData::default(),
+    };
 
     let transcript_data = transcript_path
         .as_deref()
         .map(|path| parse_transcript_jsonl(path, db_data.calls.is_empty()))
         .unwrap_or_default();
+
+    // 当 .db 读取失败（如 WAL checkpoint 期间 SQLITE_BUSY）且无 transcript 回退调用时，
+    // 返回 Err 让上游保留已缓存事实，避免将历史会话临时清空为 0。
+    if let Some(err) = db_error {
+        if transcript_data.calls.is_empty() {
+            return Err(err);
+        }
+    }
 
     // 优先使用 conversations/<id>.db 的精确记录；若缺失则回退到 transcript_full.jsonl 并用 db 补充模型/耗时
     let calls: Vec<StepUsageCall> = if !db_data.calls.is_empty() {
@@ -436,8 +454,9 @@ pub(super) fn parse_antigravity_session_file(
         let output_tokens_per_second =
             estimate_local_output_tps(call.output_tokens, duration_ms, ttft_ms);
 
+        // 有 response_id 时不带会话前缀，使分支/复制会话可跨会话自动去重
         let message_id = if !call.response_id.is_empty() {
-            format!("ag:{}:resp:{}", raw_conv_id, call.response_id)
+            format!("ag:resp:{}", call.response_id)
         } else {
             format!("ag:{}:step:{}", raw_conv_id, call.step_idx)
         };
@@ -524,7 +543,7 @@ pub(super) fn parse_antigravity_session_file(
         estimated: false,
     };
 
-    (meta, requests)
+    Ok((meta, requests))
 }
 
 fn infer_root_and_conv_id(
@@ -576,10 +595,67 @@ fn infer_root_and_conv_id(
     (None, fallback_id)
 }
 
-/// 从 `conversation_summaries.db` 读取单个会话的标题、预览、工作区路径及子代理归属。
-fn read_conversation_summary(summaries_db: &Path, conv_id: &str) -> Option<ConversationSummary> {
-    let conn = open_sqlite_readonly(summaries_db)?;
+/// 一次性读取 `conversation_summaries.db` 中每个会话的摘要指纹，
+/// 避免单次写入 `conversation_summaries.db-wal` 触发所有历史会话全量重解析。
+fn load_conversation_summary_fingerprints(summaries_db: &Path) -> HashMap<String, u64> {
+    let mut out = HashMap::new();
+    let Ok(conn) = open_sqlite_readonly(summaries_db) else {
+        return out;
+    };
 
+    let cols = conversation_summary_columns(&conn);
+    if !cols.contains("conversation_id") {
+        return out;
+    }
+
+    let sel_title = if cols.contains("title") { "title" } else { "''" };
+    let sel_preview = if cols.contains("preview") { "preview" } else { "''" };
+    let sel_uris = if cols.contains("workspace_uris") {
+        "workspace_uris"
+    } else {
+        "''"
+    };
+    let sel_parent = if cols.contains("parent_conversation_id") {
+        "parent_conversation_id"
+    } else {
+        "''"
+    };
+
+    let sql = format!(
+        "SELECT conversation_id, COALESCE({sel_title}, ''), COALESCE({sel_preview}, ''), COALESCE({sel_uris}, ''), COALESCE({sel_parent}, '') \
+         FROM conversation_summaries"
+    );
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return out;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    }) else {
+        return out;
+    };
+
+    for row in rows.flatten() {
+        let (conv_id, title, preview, uris, parent) = row;
+        if conv_id.is_empty() {
+            continue;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        title.hash(&mut hasher);
+        preview.hash(&mut hasher);
+        uris.hash(&mut hasher);
+        parent.hash(&mut hasher);
+        out.insert(conv_id, hasher.finish());
+    }
+    out
+}
+
+fn conversation_summary_columns(conn: &Connection) -> BTreeSet<String> {
     let mut cols = BTreeSet::new();
     if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(conversation_summaries)") {
         if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) {
@@ -588,6 +664,14 @@ fn read_conversation_summary(summaries_db: &Path, conv_id: &str) -> Option<Conve
             }
         }
     }
+    cols
+}
+
+/// 从 `conversation_summaries.db` 读取单个会话的标题、预览、工作区路径及子代理归属。
+fn read_conversation_summary(summaries_db: &Path, conv_id: &str) -> Option<ConversationSummary> {
+    let conn = open_sqlite_readonly(summaries_db).ok()?;
+
+    let cols = conversation_summary_columns(&conn);
     if !cols.contains("conversation_id") {
         return None;
     }
@@ -707,7 +791,7 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 /// 读取 `<root>/conversations/<id>.db`，解析 `gen_metadata` 与 `steps.metadata` protobuf。
-fn read_conversation_db(db_path: &Path) -> Option<DbConversationData> {
+fn read_conversation_db(db_path: &Path) -> Result<DbConversationData, String> {
     let conn = open_sqlite_readonly(db_path)?;
     let mut data = DbConversationData::default();
     let mut gen_models: HashMap<i64, String> = HashMap::new();
@@ -729,19 +813,29 @@ fn read_conversation_db(db_path: &Path) -> Option<DbConversationData> {
         }
     }
 
-    let mut stmt = conn
+    let mut stmt = match conn
         .prepare("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx")
-        .ok()?;
+    {
+        Ok(stmt) => stmt,
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.contains("no such table") {
+                return Ok(data);
+            }
+            return Err(format!("failed to prepare steps query in {}: {msg}", db_path.display()));
+        }
+    };
     let rows = stmt
         .query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
         })
-        .ok()?;
+        .map_err(|e| format!("failed to query steps in {}: {e}", db_path.display()))?;
 
     let mut by_response: HashMap<String, usize> = HashMap::new();
 
-    for row in rows.flatten() {
-        let (step_idx, blob) = row;
+    for row in rows {
+        let (step_idx, blob) =
+            row.map_err(|e| format!("failed to read step row in {}: {e}", db_path.display()))?;
         let parsed = decode_step_metadata(&blob);
 
         if let Some(model) = gen_models.get(&parsed.gen_idx) {
@@ -789,7 +883,7 @@ fn read_conversation_db(db_path: &Path) -> Option<DbConversationData> {
         data.calls.push(call);
     }
 
-    Some(data)
+    Ok(data)
 }
 
 #[derive(Default)]
@@ -1102,7 +1196,10 @@ fn parse_transcript_jsonl(path: &Path, collect_calls: bool) -> TranscriptFallbac
 
         let is_user_line =
             trimmed.contains("\"USER_EXPLICIT\"") || trimmed.contains("\"USER_INPUT\"");
-        let is_model_usage = collect_calls && trimmed.contains("\"output_tokens\"");
+        let is_model_usage = collect_calls
+            && (trimmed.contains("\"output_tokens\"")
+                || trimmed.contains("\"input_tokens\"")
+                || trimmed.contains("\"cache_read_tokens\""));
         if !is_user_line && !is_model_usage {
             continue;
         }
@@ -1163,8 +1260,14 @@ fn parse_transcript_model_call(json: &Value) -> Option<StepUsageCall> {
     }
     let step_idx = json.get("step_index").and_then(Value::as_i64)?;
     let created_ms = extract_timestamp_ms(json)?;
-    let input_tokens = json.get("input_tokens").and_then(Value::as_u64)?;
-    let output_tokens = json.get("output_tokens").and_then(Value::as_u64)?;
+    let input_tokens = json
+        .get("input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output_tokens = json
+        .get("output_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let cache_read_tokens = json
         .get("cache_read_tokens")
         .and_then(Value::as_u64)
@@ -1404,13 +1507,14 @@ mod tests {
             format!("antigravity::{conv_id}")
         );
 
-        let (meta, requests) = parse_antigravity_session_file(&sessions[0]);
+        let (meta, requests) = parse_antigravity_session_file(&sessions[0]).unwrap();
         assert_eq!(meta.session_name.as_deref(), Some("Add Antigravity Reader"));
         assert_eq!(meta.cwd.as_deref(), Some("/Users/alice/Code/UsageMeter"));
         assert_eq!(meta.project_name.as_deref(), Some("UsageMeter"));
         assert_eq!(requests.len(), 1);
 
         let req = &requests[0];
+        assert_eq!(req.message_id, "ag:resp:resp-1");
         assert_eq!(req.model, "gemini-3.8-flash");
         assert_eq!(req.input_tokens, 500);
         assert_eq!(req.output_tokens, 200);
@@ -1459,7 +1563,7 @@ mod tests {
             "antigravity::cli:cli-session-abc"
         );
 
-        let (meta, requests) = parse_antigravity_session_file(&sessions[0]);
+        let (meta, requests) = parse_antigravity_session_file(&sessions[0]).unwrap();
         assert_eq!(meta.topic.as_deref(), Some("帮我分析 Antigravity 本地日志"));
         assert_eq!(meta.last_prompt.as_deref(), Some("继续实现测试"));
         assert_eq!(requests.len(), 1);
@@ -1468,5 +1572,159 @@ mod tests {
         assert_eq!(requests[0].cache_read_tokens, 300);
         assert_eq!(requests[0].output_tokens, 120);
         assert_eq!(requests[0].total_tokens, 1120);
+    }
+
+    #[test]
+    fn summary_update_only_invalidates_target_conversation_fingerprint() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("conversations")).unwrap();
+
+        for id in ["conv-a", "conv-b"] {
+            let conn = Connection::open(root.join("conversations").join(format!("{id}.db"))).unwrap();
+            conn.execute(
+                "CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let sum_conn = Connection::open(root.join("conversation_summaries.db")).unwrap();
+        sum_conn
+            .execute(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT,
+                    preview TEXT,
+                    workspace_uris TEXT,
+                    parent_conversation_id TEXT
+                )",
+                [],
+            )
+            .unwrap();
+        sum_conn
+            .execute(
+                "INSERT INTO conversation_summaries VALUES ('conv-a', 'Old A', '', '', ''), ('conv-b', 'Keep B', '', '', '')",
+                [],
+            )
+            .unwrap();
+
+        let roots = vec![AntigravityRoot {
+            scope: "",
+            path: root.to_path_buf(),
+        }];
+        let before: HashMap<String, u64> = collect_antigravity_sessions_from_roots(&roots)
+            .into_iter()
+            .map(|s| (s.session_id, s.fingerprint))
+            .collect();
+
+        // Update only conv-a's summary row
+        sum_conn
+            .execute(
+                "UPDATE conversation_summaries SET title = 'New A' WHERE conversation_id = 'conv-a'",
+                [],
+            )
+            .unwrap();
+        drop(sum_conn);
+
+        let after: HashMap<String, u64> = collect_antigravity_sessions_from_roots(&roots)
+            .into_iter()
+            .map(|s| (s.session_id, s.fingerprint))
+            .collect();
+
+        assert_ne!(
+            before.get("antigravity::conv-a"),
+            after.get("antigravity::conv-a")
+        );
+        assert_eq!(
+            before.get("antigravity::conv-b"),
+            after.get("antigravity::conv-b")
+        );
+    }
+
+    #[test]
+    fn unreadable_db_without_transcript_returns_error_to_preserve_cache() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("conversations")).unwrap();
+        let bad_db = root.join("conversations").join("corrupt-conv.db");
+        fs::write(&bad_db, b"not a valid sqlite database").unwrap();
+
+        let roots = vec![AntigravityRoot {
+            scope: "",
+            path: root.to_path_buf(),
+        }];
+        let sessions = collect_antigravity_sessions_from_roots(&roots);
+        assert_eq!(sessions.len(), 1);
+        assert!(parse_antigravity_session_file(&sessions[0]).is_err());
+    }
+
+    #[test]
+    fn forked_conversations_share_global_response_message_id() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("conversations")).unwrap();
+
+        for conv_id in ["orig-conv", "fork-conv"] {
+            let conn =
+                Connection::open(root.join("conversations").join(format!("{conv_id}.db"))).unwrap();
+            conn.execute(
+                "CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB)",
+                [],
+            )
+            .unwrap();
+            let step = pb_step_metadata(
+                (1_770_000_000, 0),
+                None,
+                None,
+                (100, 50, 0, 0),
+                "shared-resp-42",
+                None,
+            );
+            conn.execute("INSERT INTO steps VALUES (1, ?1)", params![step])
+                .unwrap();
+        }
+
+        let roots = vec![AntigravityRoot {
+            scope: "",
+            path: root.to_path_buf(),
+        }];
+        let sessions = collect_antigravity_sessions_from_roots(&roots);
+        assert_eq!(sessions.len(), 2);
+
+        let (_, reqs_0) = parse_antigravity_session_file(&sessions[0]).unwrap();
+        let (_, reqs_1) = parse_antigravity_session_file(&sessions[1]).unwrap();
+        assert_eq!(reqs_0[0].message_id, "ag:resp:shared-resp-42");
+        assert_eq!(reqs_0[0].message_id, reqs_1[0].message_id);
+    }
+
+    #[test]
+    fn transcript_fallback_accepts_full_cache_hit_without_input_tokens_field() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let logs_dir = root
+            .join("brain")
+            .join("cache-hit-conv")
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+        let transcript = logs_dir.join("transcript_full.jsonl");
+        fs::write(
+            &transcript,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-04-01T10:00:05Z","model":"gemini-3.8-flash","cache_read_tokens":900,"output_tokens":60}"#,
+        )
+        .unwrap();
+
+        let roots = vec![AntigravityRoot {
+            scope: "cli",
+            path: root.to_path_buf(),
+        }];
+        let sessions = collect_antigravity_sessions_from_roots(&roots);
+        let (_, requests) = parse_antigravity_session_file(&sessions[0]).unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].input_tokens, 0);
+        assert_eq!(requests[0].cache_read_tokens, 900);
+        assert_eq!(requests[0].output_tokens, 60);
+        assert_eq!(requests[0].total_tokens, 960);
     }
 }
