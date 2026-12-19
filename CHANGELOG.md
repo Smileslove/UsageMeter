@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.13.0] - 2026-12-20
+
+### Added
+
+- **Antigravity, Cursor, and Cline / Roo Code Local Readers**: Added read-only local session and token tracking for Antigravity (Desktop App / Insiders / CLI / ACP with zero-dependency protobuf DB parsing, exact TTFT/decode speed, and cross-session `response_id` dedupe), Cursor (`state.vscdb` indexed range scan), and Cline / Roo Code / Kilo Code (CLI v3 + VS Code / Cursor / Windsurf extension task logs).
+- **Context Efficiency & Hidden Cost Diagnostics**: Added a new **Efficiency** tab in Desktop Analytics showing cache hit rate, read/write reuse ratio, net cache savings vs. write premium, cost per 1K output tokens, ≥100K heavy-context cost share, context size distribution buckets, and rule-based optimization hints.
+- **Compact Menu Bar Display & Terminal Statusline**: Added 4 compact macOS menu bar readout modes (icon-only, today cost, today tokens, compact duo) with cross-platform hover tooltips, atomic `~/.usagemeter/status.json` snapshots, and one-click copy templates for Claude Code `statusLine`, `tmux`, and Starship.
+- **Local TTFT, Duration & Output Speed**: Persisted and surfaced per-request `duration_ms`, `ttft_ms`, and `output_tokens_per_second` from local logs (exact for Codex `task_complete` and Antigravity; estimated floor for Claude Code, Gemini CLI, and OpenCode), with proxy measurements automatically taking precedence.
+
+### Changed
+
+- **Updated Agent Log Format Support**: Adapted Codex (`token_usage_record`, `compacted`, `.jsonl.zst`, `cache_write_input_tokens`, `thread_settings_applied`), Claude Code (`CLAUDE_CONFIG_DIR`, `fork-context-ref`, `relocated`, 5m+1h `cache_creation`, `requestId` split), Gemini CLI (`GEMINI_CLI_HOME`, `$set`/`$rewindTo`/`$patch`), and OpenCode v2 migration states.
+- **Active-Time Burn Rate & Exhaustion Forecast**: Excluded >15m idle gaps from the 90-minute burn-rate sample window, added 5-minute burst-floor protection and `costPerHour`, and added non-intrusive exhaustion/runway hints on quota and USD wallet cards.
+- **Gateway & Protocol Compatibility**: Improved OpenAI/Anthropic streaming usage extraction, `/v1/responses/compact` & `/v1beta` matching, Anthropic Bearer auth, and `Retry-After` / `529` failover cooldowns.
+- **Major Parser & Query Performance Improvements**: Added reusable-buffer streaming and byte-level pre-filtering for Codex and Claude Code JSONL logs, cached Copilot CLI `session.start` producer scans, hardened primary-file I/O error propagation, and throttled hot-path passive attribution checks (reducing warm queries from 25–48 ms to 1–8 ms on 100K-row / 365-day datasets).
+- **Documentation & Screenshots**: Refreshed bilingual READMEs with small-panel, gateway, context efficiency, and menu bar / terminal statusline screenshots.
+
+---
+
+### 新增
+
+- **Antigravity、Cursor 与 Cline / Roo Code 本地读取**：新增 Antigravity（App / Insiders / CLI / ACP，零依赖 Protobuf 只读解析，含精确 TTFT/解码速率与跨会话 `response_id` 去重）、Cursor（`state.vscdb` 索引范围扫描）及 Cline / Roo Code / Kilo Code（CLI v3 与 IDE 扩展任务日志）本地统计。
+- **上下文效率与隐性成本诊断**：桌面分析页新增「上下文效率」视图，量化缓存命中率、读/写复用比、缓存净省费用与写入溢价、每千输出 Token 成本、≥100K 长上下文费用占比及规则诊断提示。
+- **菜单栏紧凑直显与终端 Statusline**：支持 macOS 菜单栏 4 档紧凑数值直显与跨平台多行 Tooltip；原子导出 `~/.usagemeter/status.json` 只读快照，并在设置页提供实时双预览及 Claude Code / tmux / Starship 一键复制模板。
+- **本地首字延迟、耗时与输出速率**：从 Codex 与 Antigravity 本地日志提取精确 TTFT 与解码速率，从 Claude Code / Gemini CLI / OpenCode 日志估算耗时与输出速率下限，存在代理记录时自动以代理实测优先。
+
+### 变更与优化
+
+- **新版 Agent 日志全面适配**：适配新版 Codex（`token_usage_record` / `compacted` / `.jsonl.zst` / `cache_write_input_tokens`）、Claude Code（`CLAUDE_CONFIG_DIR` / `fork-context-ref` / `/cd` 迁移 / 5m+1h 缓存细分 / `requestId` 冲突拆分）、Gemini CLI（`$set`/`$rewindTo`/`$patch`）及 OpenCode v2 迁移状态。
+- **活跃时段消耗速率与耗尽估算**：剔除 >15 分钟空闲段对燃烧速率的稀释，新增 5 分钟短突发封底与活跃费用速率，并在额度与余额卡片提供非打扰耗尽预计提示。
+- **本地网关与协议兼容**：完善流式用量提取、`/v1/responses/compact` 与 `/v1beta` 端点匹配、Anthropic Bearer 鉴权及 `Retry-After` / `529` 冷却故障转移。
+- **解析与查询性能优化**：为 Codex/Claude 增加复用缓冲与行级预筛、为 Copilot CLI 扫描增加缓存限行、加固主文件 I/O 错误保护，并对查询热路径被动归因检测增加 5 秒节流（10 万级全年数据热查询由 25–48 ms 降至 1–8 ms）。
+- **文档与截图更新**：全面更新中英文 README 并补齐小屏、网关、上下文效率与菜单栏/终端状态栏高清截图。
+
+---
+
 ## [0.12.1] - 2026-10-04
 
 ### Added

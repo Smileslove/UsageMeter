@@ -599,6 +599,8 @@ const messages = {
     },
     common: {
       refresh: '刷新',
+      copy: '复制',
+      copied: '已复制',
       toggleAppearance: '切换外观',
       syncing: '同步中',
       loadError: '加载失败',
@@ -2395,6 +2397,8 @@ const messages = {
     },
     common: {
       refresh: '重新整理',
+      copy: '複製',
+      copied: '已複製',
       toggleAppearance: '切換外觀',
       syncing: '同步中',
       loadError: '載入失敗',
@@ -4087,6 +4091,8 @@ const messages = {
     },
     common: {
       refresh: 'Refresh',
+      copy: 'Copy',
+      copied: 'Copied',
       toggleAppearance: 'Toggle Appearance',
       syncing: 'Syncing',
       loadError: 'Load Error',

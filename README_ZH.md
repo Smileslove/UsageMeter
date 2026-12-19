@@ -21,10 +21,10 @@ UsageMeter 是一款本地优先的桌面与菜单栏应用，用来集中查看
 
 ## 核心亮点
 
-- **菜单栏小屏 + 桌面大屏双形态**：`420 × 560` 轻量菜单栏面板随看随藏，桌面主窗口提供多维分析、请求明细、项目归属、深度活动与网关管理。
-- **主流 AI 编程工具新版格式适配**：支持 Codex（`token_usage_record` / `compacted` / `.jsonl.zst` 压缩归档 / `cache_write_input_tokens`）、Claude Code（`CLAUDE_CONFIG_DIR` / `fork-context-ref` / `/cd` 迁移 / 5m+1h 缓存创建细分）、Gemini CLI（增量 JSONL `$set`/`$rewindTo`/`$patch` 与 `GEMINI_CLI_HOME`）、OpenCode v2 迁移感知等 14 类本地数据源。
-- **本地首字与速率估算**：无需开启代理即可从 Codex `task_complete` 提取精确 TTFT 与解码速率，并从 Claude Code / Gemini CLI / OpenCode 本地日志估算耗时与输出速率下限；同时存在代理记录时自动以代理实测优先。
-- **多 Key 本地 API 网关**：原生支持 OpenAI Chat Completions、OpenAI Responses（含 `/v1/responses/compact`）、Anthropic Messages（兼容 `x-api-key` 与 `Authorization: Bearer`）和 Gemini GenerateContent；支持多上游 Key 调度、熔断与基于 `Retry-After` / `529` 的故障转移。
+- **菜单栏小屏 + 桌面大屏 + 终端 Statusline**：`420 × 560` 轻量菜单栏面板随看随藏，支持 macOS 菜单栏紧凑直显（今日费用 / Token / 5h 倒计时）及 `~/.usagemeter/status.json` 终端状态栏快照（内置 Claude Code / tmux / Starship 配色模板）。
+- **17 类主流 AI 编程工具本地适配**：新增 **Antigravity（App / CLI / ACP）**、**Cursor**、**Cline / Roo Code / Kilo Code** 只读解析；全面适配新版 Codex（`token_usage_record` / `compacted` / `.jsonl.zst` 压缩归档 / `cache_write_input_tokens`）、Claude Code（`CLAUDE_CONFIG_DIR` / `fork-context-ref` / `/cd` 迁移 / 5m+1h 缓存创建细分）、Gemini CLI（增量 JSONL `$set`/`$rewindTo`/`$patch` 与 `GEMINI_CLI_HOME`）与 OpenCode v2 迁移状态。
+- **上下文效率诊断与活跃速率估算**：新增「上下文效率」分析视图，量化缓存命中率、缓存净省费用、每千输出成本与 ≥100K 长上下文费用占比；燃烧速率自动剔除 >15 分钟空闲时段，精准估算活跃速率与额度耗尽时间；本地支持 Codex 与 Antigravity 精确 TTFT/解码速率提取。
+- **多 Key 本地 API 网关与高性能查询引擎**：原生支持 OpenAI Chat Completions、OpenAI Responses（含 `/v1/responses/compact`）、Anthropic Messages（兼容 `x-api-key` 与 `Authorization: Bearer`）和 Gemini GenerateContent；大日志流式预筛与热路径节流将 10 万级请求热查询稳定控制在 1–8 ms。
 - **工作树项目归属与跨平台支持**：准确识别 Git 工作树与历史项目路径，支持 macOS 与 Linux 发布版（及 Windows WSL 被动扫描）。
 
 具体修复与历史发布内容见[双语更新记录](CHANGELOG.md)。
@@ -44,7 +44,11 @@ UsageMeter 是一款本地优先的桌面与菜单栏应用，用来集中查看
 ![桌面概览](assets/screenshots/zh-CN/desktop-overview.png)
 
 <details>
-<summary>展开查看全部页面截图（分析、本地网关、请求明细、会话、项目、深度活动、分享海报）</summary>
+<summary>展开查看全部页面截图（上下文效率诊断、菜单栏与终端状态栏、分析、本地网关、请求明细、会话、项目、深度活动、分享海报）</summary>
+
+| 上下文效率与隐性成本诊断 | 菜单栏直显与终端 Statusline |
+| :---: | :---: |
+| ![上下文效率与隐性成本诊断](assets/screenshots/zh-CN/desktop-efficiency.png) | ![菜单栏直显与终端 Statusline](assets/screenshots/zh-CN/desktop-tray-status.png) |
 
 | 分析 · 深色主题 | 本地 API 网关 |
 | :---: | :---: |

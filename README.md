@@ -21,10 +21,10 @@ Local history provides an out-of-the-box baseline (including local duration and 
 
 ## Highlights
 
-- **Menu Bar Quick Panel + Desktop Workspace**: A `420 × 560` quick panel stays unobtrusive beside your editor, paired with a full desktop workspace for multi-dimensional analytics, request exploration, project attribution, deep activity, and gateway management.
-- **Up-to-Date Local Format Compatibility**: Supports 14 local sources including modern Codex (`token_usage_record`, `compacted`, `.jsonl.zst` archives, `cache_write_input_tokens`), Claude Code (`CLAUDE_CONFIG_DIR`, `fork-context-ref`, `/cd` relocations, 5m/1h `cache_creation` breakdown), Gemini CLI (append-only JSONL `$set`/`$rewindTo`/`$patch` & `GEMINI_CLI_HOME`), and OpenCode v2 migration state.
-- **Local TTFT & Output Speed Estimation**: Extracts exact TTFT and decode speed from Codex `task_complete` events and estimates request duration and output-speed floors from Claude Code, Gemini CLI, and OpenCode logs without requiring a proxy; live proxy measurements automatically take precedence when present.
-- **Multi-Key Local API Gateway**: Native support for OpenAI Chat Completions, OpenAI Responses (including `/v1/responses/compact`), Anthropic Messages (`x-api-key` and `Authorization: Bearer`), and Gemini GenerateContent (`/v1` & `/v1beta`), with multi-key dispatch strategies, circuit breaking, Anthropic `529` failover, and `Retry-After`-aware cooldowns.
+- **Menu Bar Panel + Compact Tray Display + Terminal Statusline**: A `420 × 560` quick panel beside your editor, optional compact macOS menu bar readout (today spend / tokens / 5h countdown), and atomic `~/.usagemeter/status.json` snapshots with ready-to-copy Claude Code, tmux, and Starship templates.
+- **17 Local AI Coding Sources**: Added read-only support for **Antigravity (App / CLI / ACP)**, **Cursor**, and **Cline / Roo Code / Kilo Code**, alongside up-to-date adapters for modern Codex (`token_usage_record`, `compacted`, `.jsonl.zst` archives, `cache_write_input_tokens`), Claude Code (`CLAUDE_CONFIG_DIR`, `fork-context-ref`, `/cd` relocations, 5m/1h `cache_creation`), Gemini CLI (append-only `$set`/`$rewindTo`/`$patch` & `GEMINI_CLI_HOME`), and OpenCode v2.
+- **Context Efficiency Diagnostics & Active-Time Burn Rate**: New Analytics **Efficiency** tab breaking down cache hit rate, net cache savings vs. write premiums, cost per 1K output tokens, and ≥100K heavy-context spend share; active-segment burn rate excludes >15m idle gaps and extracts exact TTFT/decode speeds from Codex and Antigravity logs.
+- **Multi-Key Local API Gateway & Fast Query Engine**: Native OpenAI Chat/Responses (`/v1/responses/compact`), Anthropic Messages (`x-api-key` & `Authorization: Bearer`), and Gemini GenerateContent routing with `Retry-After`/`529` failover; fast JSONL pre-filtering and hot-path throttling keep warm queries at 1–8 ms even at 100K+ requests.
 - **Worktree Attribution & Cross-Platform Builds**: Accurate Git worktree and historical project attribution, with macOS and Linux release builds (plus Windows WSL passive scanning).
 
 See the [bilingual changelog](CHANGELOG.md) for full release history and fixes.
@@ -44,7 +44,11 @@ These screenshots use synthetic demo data in the current UI, with no real accoun
 ![Desktop overview](assets/screenshots/en-US/desktop-overview.png)
 
 <details>
-<summary>View all desktop & sharing screenshots (Analytics, Local Gateway, Requests, Sessions, Projects, Deep Activity, Share Poster)</summary>
+<summary>View all desktop & sharing screenshots (Context Efficiency, Menu Bar & Statusline, Analytics, Local Gateway, Requests, Sessions, Projects, Deep Activity, Share Poster)</summary>
+
+| Context Efficiency & Hidden Cost Diagnostics | Menu Bar Display & Terminal Statusline |
+| :---: | :---: |
+| ![Context Efficiency](assets/screenshots/en-US/desktop-efficiency.png) | ![Menu Bar & Terminal Statusline](assets/screenshots/en-US/desktop-tray-status.png) |
 
 | Analytics · dark theme | Local API Gateway |
 | :---: | :---: |
