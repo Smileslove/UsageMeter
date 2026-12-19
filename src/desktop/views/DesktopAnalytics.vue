@@ -26,6 +26,7 @@ import TrendView from './analytics/TrendView.vue'
 import BreakdownView from './analytics/BreakdownView.vue'
 import ActivityView from './analytics/ActivityView.vue'
 import PerformanceView from './analytics/PerformanceView.vue'
+import EfficiencyView from './analytics/EfficiencyView.vue'
 import SegmentedControl from '../../components/SegmentedControl.vue'
 
 const store = useMonitorStore()
@@ -41,7 +42,8 @@ const viewTabs: Array<{ value: AnalyticsView; key: string }> = [
   { value: 'trend', key: 'desktop.analytics.tabsTrend' },
   { value: 'composition', key: 'desktop.analytics.tabsComposition' },
   { value: 'activity', key: 'desktop.analytics.tabsActivity' },
-  { value: 'performance', key: 'desktop.analytics.tabsPerformance' }
+  { value: 'performance', key: 'desktop.analytics.tabsPerformance' },
+  { value: 'efficiency', key: 'desktop.analytics.tabsEfficiency' }
 ]
 
 // ============ 趋势视图数据编排（渲染在 TrendView，设计 7.4） ============
@@ -152,7 +154,7 @@ function applyPendingFilters() {
   if (filters.metric && ['cost', 'requests', 'tokens'].includes(filters.metric)) {
     analytics.analyticsMetric = filters.metric as StatisticsMetric
   }
-  if (filters.view && ['trend', 'composition', 'activity', 'performance'].includes(filters.view)) {
+  if (filters.view && ['trend', 'composition', 'activity', 'performance', 'efficiency'].includes(filters.view)) {
     analytics.analyticsView = filters.view as AnalyticsView
   }
 }
@@ -228,6 +230,9 @@ onMounted(() => {
     />
 
     <!-- 性能视图（设计 7.7） -->
-    <PerformanceView v-else />
+    <PerformanceView v-else-if="analytics.analyticsView === 'performance'" />
+
+    <!-- 上下文效率与隐性成本诊断视图 -->
+    <EfficiencyView v-else />
   </section>
 </template>

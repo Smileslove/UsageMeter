@@ -16,7 +16,7 @@ export { resolveChartTheme, withAlpha } from '../../utils/chartTheme'
  * 分析页 → analyticsWindow，其余页面（会话/活动占位页）沿用概览范围。
  */
 
-export type AnalyticsView = 'trend' | 'composition' | 'activity' | 'performance'
+export type AnalyticsView = 'trend' | 'composition' | 'activity' | 'performance' | 'efficiency'
 export type AnalyticsGranularity = 'auto' | 'hour' | 'day'
 export type AnalyticsCompare = 'none' | 'previous'
 
