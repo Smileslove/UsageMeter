@@ -533,7 +533,7 @@ function sourceCaptionOf(q: SubscriptionQuota): string {
 
 .writing-vertical {
   writing-mode: vertical-rl;
-  text-orientation: upright;
+  text-orientation: mixed;
 }
 
 .metric-body {

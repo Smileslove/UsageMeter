@@ -563,6 +563,6 @@ function detailPairSizeClass(first: string, second: string): string {
 
 .writing-vertical {
   writing-mode: vertical-rl;
-  text-orientation: upright;
+  text-orientation: mixed;
 }
 </style>
