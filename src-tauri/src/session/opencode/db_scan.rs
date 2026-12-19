@@ -81,6 +81,7 @@ pub(in crate::session) fn refresh_db_messages_for_path(
 
     let checkpoint = read_db_checkpoint(&conn);
     let v2_has_rows = has_v2_message_rows(&conn);
+    let v2_migration_completed = v2_has_rows && is_v2_migration_completed(&conn);
     let checkpoint_unchanged = checkpoint.schema_fingerprint == state.schema_fingerprint
         && checkpoint.assistant_row_count == state.assistant_row_count
         && checkpoint.max_rowid == state.last_rowid
@@ -110,7 +111,9 @@ pub(in crate::session) fn refresh_db_messages_for_path(
         || now_ms.saturating_sub(state.last_full_reconcile_at_ms)
             >= OPENCODE_DB_FULL_RECONCILE_INTERVAL_SECS * 1000;
 
-    let rows = if should_full_reconcile {
+    let rows = if v2_migration_completed {
+        Vec::new()
+    } else if should_full_reconcile {
         query_db_message_rows(&conn, None, None)
     } else {
         query_db_message_rows(
@@ -296,6 +299,27 @@ fn query_db_message_rows(
         });
     }
     out
+}
+
+fn is_v2_migration_completed(conn: &Connection) -> bool {
+    if !table_has_column(conn, "kv", "key") || !table_has_column(conn, "kv", "value") {
+        return false;
+    }
+    let Ok(raw) = conn.query_row(
+        "SELECT value FROM kv WHERE key = 'migration.v1-v2'",
+        [],
+        |row| row.get::<_, String>(0),
+    ) else {
+        return false;
+    };
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|val| {
+            val.get("phase")
+                .and_then(|phase| phase.as_str())
+                .map(|phase| phase == "completed")
+        })
+        .unwrap_or(false)
 }
 
 fn has_v2_message_rows(conn: &Connection) -> bool {

@@ -23,10 +23,18 @@ impl SessionSource for GeminiSource {
 
     fn scan(&self) -> SourceSnapshot {
         let mut sessions = Vec::new();
+        let mut roots = Vec::new();
+        if let Some(custom_home) = std::env::var_os("GEMINI_CLI_HOME").filter(|v| !v.is_empty()) {
+            roots.push(PathBuf::from(custom_home).join(".gemini").join("tmp"));
+        }
         if let Some(home) = dirs::home_dir() {
-            let gemini_tmp = home.join(".gemini").join("tmp");
-            if gemini_tmp.exists() {
-                sessions.extend(collect_gemini_session_files(&gemini_tmp));
+            roots.push(home.join(".gemini").join("tmp"));
+        }
+        let mut seen_roots = BTreeSet::new();
+        for root in roots {
+            let key = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+            if seen_roots.insert(key) && root.exists() {
+                sessions.extend(collect_gemini_session_files(&root));
             }
         }
         // 额外扫描 WSL 发行版内的 Gemini sessions（仅 Windows，且 wslScan 开启时）。
@@ -365,34 +373,182 @@ fn is_gemini_session_path(path: &Path) -> bool {
 }
 
 fn parse_gemini_transcript(raw: &str) -> Option<serde_json::Value> {
-    if let Ok(root) = serde_json::from_str(raw) {
-        return Some(root);
+    if let Ok(root) = serde_json::from_str::<serde_json::Value>(raw) {
+        if root.get("$set").is_none()
+            && root.get("$patch").is_none()
+            && root.get("$rewindTo").is_none()
+        {
+            return Some(root);
+        }
     }
 
     let mut root = serde_json::Map::new();
-    let mut messages = Vec::new();
+    let mut state = GeminiJsonlState::default();
+    let mut saw_any = false;
+
     for line in raw.lines() {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-
-        let is_header = value.get("type").is_none()
-            && value.get("tokens").is_none()
-            && (value.get("sessionId").is_some() || value.get("session_id").is_some());
-        if is_header {
-            if let Some(fields) = value.as_object() {
-                root.extend(fields.clone());
-            }
-        } else {
-            messages.push(value);
-        }
+        saw_any = true;
+        state.apply_line(&value, &mut root);
     }
 
+    if !saw_any {
+        return None;
+    }
+    let messages = state.into_messages();
     if messages.is_empty() && root.is_empty() {
         return None;
     }
     root.insert("messages".to_string(), serde_json::Value::Array(messages));
     Some(serde_json::Value::Object(root))
+}
+
+#[derive(Default)]
+struct GeminiJsonlState {
+    order: Vec<String>,
+    messages: HashMap<String, serde_json::Value>,
+    anonymous_index: u64,
+}
+
+impl GeminiJsonlState {
+    fn put_message(&mut self, value: serde_json::Value) {
+        let key = value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                self.anonymous_index += 1;
+                format!("__anon_{}", self.anonymous_index)
+            });
+        if !self.messages.contains_key(&key) {
+            self.order.push(key.clone());
+        }
+        self.messages.insert(key, value);
+    }
+
+    fn apply_patch(&mut self, patch: &serde_json::Value) {
+        if let Some(target_id) = patch
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            if let Some(existing) = self.messages.get_mut(target_id) {
+                if let (Some(existing_obj), Some(patch_obj)) =
+                    (existing.as_object_mut(), patch.as_object())
+                {
+                    for key in ["content", "tokens", "model", "timestamp", "toolCalls"] {
+                        if let Some(val) = patch_obj.get(key) {
+                            existing_obj.insert(key.to_string(), val.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(updates) = patch.get("updates").and_then(|v| v.as_array()) {
+            for update in updates {
+                self.apply_patch(update);
+            }
+        }
+        if let Some(remove_ids) = patch.get("removeIds").and_then(|v| v.as_array()) {
+            for id in remove_ids.iter().filter_map(|v| v.as_str()) {
+                self.messages.remove(id);
+            }
+            self.order.retain(|id| self.messages.contains_key(id));
+        }
+        if let Some(order_ids) = patch.get("orderIds").and_then(|v| v.as_array()) {
+            let ordered: Vec<&str> = order_ids.iter().filter_map(|v| v.as_str()).collect();
+            let mut next_order = Vec::with_capacity(self.order.len());
+            for id in &self.order {
+                if self.messages.contains_key(id) && !ordered.contains(&id.as_str()) {
+                    next_order.push(id.clone());
+                }
+            }
+            for id in ordered {
+                if self.messages.contains_key(id) {
+                    next_order.push(id.to_string());
+                }
+            }
+            self.order = next_order;
+        }
+    }
+
+    fn apply_line(
+        &mut self,
+        value: &serde_json::Value,
+        root: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
+        if let Some(set_obj) = value.get("$set").and_then(|v| v.as_object()) {
+            for (k, v) in set_obj {
+                if k == "messages" {
+                    if let Some(arr) = v.as_array() {
+                        self.order.clear();
+                        self.messages.clear();
+                        for msg in arr {
+                            self.put_message(msg.clone());
+                        }
+                    }
+                } else {
+                    root.insert(k.clone(), v.clone());
+                }
+            }
+            return;
+        }
+
+        if let Some(rewind_id) = value
+            .get("$rewindTo")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            if let Some(pos) = self.order.iter().position(|id| id == rewind_id) {
+                for removed in self.order.drain(pos + 1..) {
+                    self.messages.remove(&removed);
+                }
+            }
+            return;
+        }
+
+        if let Some(patch) = value.get("$patch") {
+            self.apply_patch(patch);
+            return;
+        }
+
+        let is_header = value.get("type").is_none()
+            && value.get("tokens").is_none()
+            && (value.get("sessionId").is_some()
+                || value.get("session_id").is_some()
+                || value.get("messages").is_some());
+        if is_header {
+            if let Some(fields) = value.as_object() {
+                for (k, v) in fields {
+                    if k == "messages" {
+                        if let Some(arr) = v.as_array() {
+                            for msg in arr {
+                                self.put_message(msg.clone());
+                            }
+                        }
+                    } else {
+                        root.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            return;
+        }
+
+        self.put_message(value.clone());
+    }
+
+    fn into_messages(mut self) -> Vec<serde_json::Value> {
+        self.order
+            .into_iter()
+            .filter_map(|id| self.messages.remove(&id))
+            .collect()
+    }
 }
 
 fn derive_gemini_session_id(path: &Path) -> Option<String> {
@@ -542,6 +698,13 @@ fn extract_gemini_user_text(message: &serde_json::Value) -> Option<String> {
             }
         }
         if let Some(items) = value.as_array() {
+            // A recorded functionResponse is a tool-result turn, not a user prompt.
+            if items
+                .iter()
+                .any(|item| item.get("functionResponse").is_some())
+            {
+                return None;
+            }
             let mut parts = Vec::new();
             for item in items {
                 if let Some(text) = item.as_str() {
@@ -769,5 +932,35 @@ mod tests {
         assert!(session_ids.contains("gemini::8a8b-session"));
         assert!(session_ids.contains("gemini::jsonl"));
         assert!(sessions.iter().all(|session| session.tool == "gemini"));
+    }
+
+    #[test]
+    fn test_parse_gemini_jsonl_replays_set_rewind_patch_and_skips_function_response() {
+        let temp = tempdir().unwrap();
+        let chats = temp.path().join("h").join("chats");
+        fs::create_dir_all(&chats).unwrap();
+        let session_path = chats.join("session-ops.jsonl");
+        fs::write(
+            &session_path,
+            concat!(
+                "{\"$set\":{\"sessionId\":\"ops\",\"cwd\":\"/work/gem\",\"messages\":[{\"type\":\"user\",\"id\":\"u0\",\"timestamp\":\"2026-10-01T10:00:00Z\",\"content\":[{\"functionResponse\":{\"name\":\"read_file\",\"response\":{\"ok\":true}}}]},{\"type\":\"user\",\"id\":\"u1\",\"timestamp\":\"2026-10-01T10:00:01Z\",\"content\":\"Real prompt\"},{\"type\":\"gemini\",\"id\":\"g1\",\"timestamp\":\"2026-10-01T10:00:02Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":100,\"output\":20}},{\"type\":\"gemini\",\"id\":\"g2\",\"timestamp\":\"2026-10-01T10:00:03Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":200,\"output\":40}}]}}\n",
+                "{\"$rewindTo\":\"g1\"}\n",
+                "{\"type\":\"gemini\",\"id\":\"g3\",\"timestamp\":\"2026-10-01T10:00:04Z\",\"model\":\"gemini-2.5-pro\",\"tokens\":{\"input\":50,\"output\":10}}\n",
+                "{\"$patch\":{\"id\":\"g3\",\"tokens\":{\"input\":50,\"output\":15}}}\n"
+            ),
+        )
+        .unwrap();
+
+        let path = session_path.to_string_lossy().to_string();
+        let session = make_gemini_session("gemini::ops", path);
+        let (meta, requests) = parse_gemini_session_file(&session);
+
+        assert_eq!(meta.project_name.as_deref(), Some("gem"));
+        assert_eq!(meta.topic.as_deref(), Some("Real prompt"));
+        // g2 was rewound, g3 was patched from 10 to 15 output tokens
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].message_id, "g1");
+        assert_eq!(requests[1].message_id, "g3");
+        assert_eq!(requests[1].output_tokens, 15);
     }
 }
