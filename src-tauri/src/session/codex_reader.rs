@@ -8,7 +8,7 @@ use super::shared::{
     extract_project_name, extract_timestamp, parse_u64_from_value, truncate_string,
 };
 use super::source::{ParsedSessionData, SessionSource, SourceSnapshot, SourceUpdateMode};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::env;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -304,6 +304,7 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
     let mut latest_timestamp: Option<i64> = None;
     let mut total_reasoning_tokens = 0_u64;
     let mut requests: Vec<LocalRequestRecord> = Vec::new();
+    let mut seen_response_ids: HashSet<String> = HashSet::new();
     let mut event_index: u64 = 0;
     let mut first_user_message_ts: Option<i64> = None;
     let mut last_message_summary_ts: Option<i64> = None;
@@ -322,12 +323,14 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
         let mut subagent_usage_started = !is_subagent_file;
         let mut prev_total: Option<CodexCumulativeTokens> = None;
         let mut current_model: String = "unknown".to_string();
+        // Track unpaired usage between `token_usage_record` and `token_count`
+        // emitted for the same turn so hybrid rollouts never double-count.
+        let mut pending_record_raw: Option<CodexCumulativeTokens> = None;
+        let mut pending_count_entry: Option<(usize, CodexCumulativeTokens)> = None;
 
-        let file_handle = match fs::File::open(transcript_path) {
-            Ok(file) => file,
-            Err(_) => continue,
+        let Some(reader) = open_codex_rollout_reader(Path::new(transcript_path)) else {
+            continue;
         };
-        let reader = BufReader::new(file_handle);
 
         for line in reader.lines().map_while(Result::ok) {
             let Ok(json) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -378,6 +381,8 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                     }
                 }
                 "turn_context" => {
+                    pending_record_raw = None;
+                    pending_count_entry = None;
                     if let Some(payload) = json.get("payload") {
                         if cwd_found.is_none() {
                             cwd_found = payload
@@ -398,10 +403,150 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                         }
                     }
                 }
+                "token_usage_record" => {
+                    let Some(payload) = json.get("payload") else {
+                        continue;
+                    };
+                    if let Some(model) = payload.get("model").and_then(|value| value.as_str()) {
+                        let normalized = normalize_model_name(model);
+                        if !normalized.is_empty() {
+                            current_model = normalized.clone();
+                            models_set.insert(normalized);
+                        }
+                    }
+                    let is_fork_replay =
+                        fork_start_ts.map(|fork_ts| ts <= fork_ts).unwrap_or(false);
+                    if !subagent_usage_started || is_fork_replay {
+                        continue;
+                    }
+                    let Some(raw_usage) = payload
+                        .get("usage")
+                        .and_then(parse_codex_cumulative_tokens)
+                    else {
+                        continue;
+                    };
+                    let response_id = payload
+                        .get("response_id")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty());
+                    if let Some(resp_id) = response_id {
+                        if !seen_response_ids.insert(resp_id.to_string()) {
+                            continue;
+                        }
+                    }
+                    if let Some((prev_idx, prev_raw)) = pending_count_entry.take() {
+                        if prev_raw == raw_usage {
+                            if let Some(resp_id) = response_id {
+                                if let Some(existing) = requests.get_mut(prev_idx) {
+                                    existing.message_id =
+                                        format!("codex:{}:resp:{}", session.session_id, resp_id);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    let normalized = normalize_codex_delta(raw_usage.clone());
+                    let total_tokens = normalized.input
+                        + normalized.output
+                        + normalized.cache_read
+                        + normalized.cache_create;
+                    if total_tokens == 0 {
+                        continue;
+                    }
+                    event_index += 1;
+                    let message_id = response_id
+                        .map(|resp_id| format!("codex:{}:resp:{}", session.session_id, resp_id))
+                        .unwrap_or_else(|| format!("codex:{}:{}", session.session_id, event_index));
+                    requests.push(LocalRequestRecord {
+                        session_id: session.session_id.clone(),
+                        tool: session.tool.clone(),
+                        timestamp: ts,
+                        message_id,
+                        input_tokens: normalized.input,
+                        output_tokens: normalized.output,
+                        reasoning_tokens: normalized.reasoning,
+                        cache_create_tokens: normalized.cache_create,
+                        cache_read_tokens: normalized.cache_read,
+                        total_tokens,
+                        model: current_model.clone(),
+                        is_subagent: is_subagent_file,
+                        ..Default::default()
+                    });
+                    pending_record_raw = Some(raw_usage);
+                }
+                "compacted" => {
+                    let Some(payload) = json.get("payload") else {
+                        continue;
+                    };
+                    let is_fork_replay =
+                        fork_start_ts.map(|fork_ts| ts <= fork_ts).unwrap_or(false);
+                    if !subagent_usage_started || is_fork_replay {
+                        continue;
+                    }
+                    let Some(compaction_resp_id) = payload
+                        .get("compaction_response_id")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    else {
+                        continue;
+                    };
+                    let Some(record) = payload.get("latest_token_usage_record") else {
+                        continue;
+                    };
+                    let record_resp_id = record
+                        .get("response_id")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim);
+                    if record_resp_id != Some(compaction_resp_id) {
+                        continue;
+                    }
+                    let Some(raw_usage) = record
+                        .get("usage")
+                        .and_then(parse_codex_cumulative_tokens)
+                    else {
+                        continue;
+                    };
+                    if !seen_response_ids.insert(compaction_resp_id.to_string()) {
+                        continue;
+                    }
+                    let normalized = normalize_codex_delta(raw_usage);
+                    let total_tokens = normalized.input
+                        + normalized.output
+                        + normalized.cache_read
+                        + normalized.cache_create;
+                    if total_tokens == 0 {
+                        continue;
+                    }
+                    event_index += 1;
+                    requests.push(LocalRequestRecord {
+                        session_id: session.session_id.clone(),
+                        tool: session.tool.clone(),
+                        timestamp: ts,
+                        message_id: format!(
+                            "codex:{}:resp:{}",
+                            session.session_id, compaction_resp_id
+                        ),
+                        input_tokens: normalized.input,
+                        output_tokens: normalized.output,
+                        reasoning_tokens: normalized.reasoning,
+                        cache_create_tokens: normalized.cache_create,
+                        cache_read_tokens: normalized.cache_read,
+                        total_tokens,
+                        model: current_model.clone(),
+                        is_subagent: is_subagent_file,
+                        ..Default::default()
+                    });
+                }
                 "response_item" => {
                     if let Some(payload) = json.get("payload") {
                         if payload.get("type").and_then(|value| value.as_str()) == Some("message") {
                             let role = payload.get("role").and_then(|value| value.as_str());
+                            if role == Some("user") {
+                                pending_record_raw = None;
+                                pending_count_entry = None;
+                            }
                             let text =
                                 extract_codex_response_item_text(payload).unwrap_or_default();
                             if !text.trim().is_empty() {
@@ -433,8 +578,60 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                         continue;
                     };
                     match payload.get("type").and_then(|value| value.as_str()) {
-                        Some("task_started") if is_subagent_file => {
-                            subagent_usage_started = true;
+                        Some("task_started") => {
+                            if is_subagent_file {
+                                subagent_usage_started = true;
+                            }
+                            pending_record_raw = None;
+                            pending_count_entry = None;
+                            continue;
+                        }
+                        Some("thread_settings_applied") => {
+                            if let Some(settings) = payload.get("thread_settings") {
+                                if cwd_found.is_none() {
+                                    cwd_found = settings
+                                        .get("cwd")
+                                        .and_then(|value| value.as_str())
+                                        .filter(|value| !value.trim().is_empty())
+                                        .map(str::to_string);
+                                }
+                                if let Some(model) =
+                                    settings.get("model").and_then(|value| value.as_str())
+                                {
+                                    let normalized = normalize_model_name(model);
+                                    if !normalized.is_empty() {
+                                        current_model = normalized.clone();
+                                        models_set.insert(normalized);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        Some("user_message") => {
+                            pending_record_raw = None;
+                            pending_count_entry = None;
+                            if !is_subagent_file {
+                                if let Some(text) =
+                                    payload.get("message").and_then(|value| value.as_str())
+                                {
+                                    if !text.trim().is_empty() && !is_codex_system_message(text) {
+                                        if first_user_message_ts
+                                            .map(|current| ts < current)
+                                            .unwrap_or(true)
+                                        {
+                                            first_user_message = Some(text.to_string());
+                                            first_user_message_ts = Some(ts);
+                                        }
+                                        if last_message_summary_ts
+                                            .map(|current| ts >= current)
+                                            .unwrap_or(true)
+                                        {
+                                            last_message_summary = Some(text.to_string());
+                                            last_message_summary_ts = Some(ts);
+                                        }
+                                    }
+                                }
+                            }
                             continue;
                         }
                         Some("token_count") => {}
@@ -506,7 +703,13 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                         continue;
                     };
 
-                    let normalized = normalize_codex_delta(delta);
+                    if pending_record_raw.as_ref() == Some(&delta) {
+                        pending_record_raw = None;
+                        continue;
+                    }
+                    pending_record_raw = None;
+
+                    let normalized = normalize_codex_delta(delta.clone());
                     let total_tokens = normalized.input
                         + normalized.output
                         + normalized.cache_read
@@ -517,6 +720,7 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
 
                     event_index += 1;
 
+                    let inserted_idx = requests.len();
                     requests.push(LocalRequestRecord {
                         session_id: session.session_id.clone(),
                         tool: session.tool.clone(),
@@ -532,6 +736,7 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
                         is_subagent: is_subagent_file,
                         ..Default::default()
                     });
+                    pending_count_entry = Some((inserted_idx, delta));
                 }
                 _ => {}
             }
@@ -569,6 +774,20 @@ pub(super) fn parse_codex_session_file(session: &SessionFile) -> CodexParsedData
 
 // ── 文件枚举 ──────────────────────────────────────────────────────────────────
 
+fn open_codex_rollout_reader(path: &Path) -> Option<Box<dyn BufRead>> {
+    let file = fs::File::open(path).ok()?;
+    let is_zst = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".jsonl.zst"));
+    if is_zst {
+        let decoder = zstd::stream::read::Decoder::new(file).ok()?;
+        Some(Box::new(BufReader::new(decoder)))
+    } else {
+        Some(Box::new(BufReader::new(file)))
+    }
+}
+
 pub(super) fn collect_codex_rollout_files(root: &Path) -> Vec<PathBuf> {
     let mut queue = VecDeque::from([root.to_path_buf()]);
     let mut files = Vec::new();
@@ -588,7 +807,10 @@ pub(super) fn collect_codex_rollout_files(root: &Path) -> Vec<PathBuf> {
             let is_rollout = entry_path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .map(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
+                .map(|name| {
+                    name.starts_with("rollout-")
+                        && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
+                })
                 .unwrap_or(false);
 
             if is_rollout {
@@ -601,16 +823,19 @@ pub(super) fn collect_codex_rollout_files(root: &Path) -> Vec<PathBuf> {
 }
 
 pub(super) fn derive_codex_session_id(path: &Path) -> Option<String> {
-    let file_stem = path.file_stem()?.to_string_lossy();
-    if let Some(raw) = file_stem.strip_prefix("rollout-") {
+    let file_name = path.file_name()?.to_string_lossy();
+    let stem = file_name
+        .strip_suffix(".jsonl.zst")
+        .or_else(|| file_name.strip_suffix(".jsonl"))
+        .unwrap_or(&file_name);
+    if let Some(raw) = stem.strip_prefix("rollout-") {
         return Some(raw.to_string());
     }
-    Some(file_stem.to_string())
+    Some(stem.to_string())
 }
 
 pub(super) fn inspect_codex_rollout_identity(path: &Path) -> Option<CodexRolloutIdentity> {
-    let file = fs::File::open(path).ok()?;
-    let reader = BufReader::new(file);
+    let reader = open_codex_rollout_reader(path)?;
 
     for line in reader.lines().map_while(Result::ok).take(20) {
         let Ok(json) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -627,15 +852,18 @@ pub(super) fn inspect_codex_rollout_identity(path: &Path) -> Option<CodexRollout
             .and_then(|value| value.as_str())
             .map(|value| value.to_string())
             .or_else(|| derive_codex_session_id(path))?;
-        let is_subagent = is_codex_subagent(payload.get("source"));
-        let root_session_id = payload
+        let parent_thread_id = payload
             .get("source")
             .and_then(|source| source.get("subagent"))
             .and_then(|subagent| subagent.get("thread_spawn"))
             .and_then(|spawn| spawn.get("parent_thread_id"))
+            .or_else(|| payload.get("parent_thread_id"))
             .and_then(|value| value.as_str())
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| session_id.clone());
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let is_subagent = is_codex_subagent(payload.get("source")) || parent_thread_id.is_some();
+        let root_session_id = parent_thread_id.unwrap_or_else(|| session_id.clone());
         let cwd = payload
             .get("cwd")
             .and_then(|value| value.as_str())
@@ -720,7 +948,7 @@ fn extract_codex_response_item_text(payload: &serde_json::Value) -> Option<Strin
     for item in content {
         let item_type = item.get("type").and_then(|value| value.as_str());
         match item_type {
-            Some("output_text") | Some("text") => {
+            Some("input_text") | Some("output_text") | Some("text") => {
                 if let Some(text) = item.get("text").and_then(|value| value.as_str()) {
                     text_parts.push(text.to_string());
                 }
@@ -814,7 +1042,8 @@ fn parse_codex_cumulative_tokens(value: &serde_json::Value) -> Option<CodexCumul
             .and_then(parse_u64_from_value)
             .unwrap_or(0),
         cache_create: value
-            .get("cache_creation_input_tokens")
+            .get("cache_write_input_tokens")
+            .or_else(|| value.get("cache_creation_input_tokens"))
             .or_else(|| value.get("cache_create_tokens"))
             .and_then(parse_u64_from_value)
             .unwrap_or(0),
@@ -852,11 +1081,13 @@ fn compute_codex_delta(
 
 fn normalize_codex_delta(delta: CodexCumulativeTokens) -> CodexCumulativeTokens {
     let cache_read = delta.cache_read.min(delta.input);
+    let remaining_input = delta.input.saturating_sub(cache_read);
+    let cache_create = delta.cache_create.min(remaining_input);
     CodexCumulativeTokens {
-        input: delta.input.saturating_sub(cache_read),
+        input: remaining_input.saturating_sub(cache_create),
         output: delta.output,
         reasoning: delta.reasoning.min(delta.output),
-        cache_create: delta.cache_create,
+        cache_create,
         cache_read,
     }
 }
@@ -1233,5 +1464,97 @@ mod tests {
                 .iter()
                 .any(|path| path == &archived_only.to_string_lossy())
         }));
+    }
+
+    #[test]
+    fn test_parse_codex_token_usage_record_compaction_and_hybrid_dedupe() {
+        let temp = tempdir().unwrap();
+        let rollout_path = temp.path().join("rollout-hybrid.jsonl");
+        let mut file = fs::File::create(&rollout_path).unwrap();
+        for line in [
+            serde_json::json!({"timestamp":"2026-10-01T10:00:00Z","type":"session_meta","payload":{"id":"hybrid-1","cwd":"/work/app"}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:01Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-5.4-codex"}}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"Refactor gateway routing"}}),
+            // Hybrid turn 1: token_usage_record followed by matching token_count (must not double-count)
+            serde_json::json!({"timestamp":"2026-10-01T10:00:03Z","type":"token_usage_record","payload":{"response_id":"resp_1","usage":{"input_tokens":1000,"cached_input_tokens":400,"cache_write_input_tokens":100,"output_tokens":120,"reasoning_output_tokens":30}}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"cache_write_input_tokens":100,"output_tokens":120,"reasoning_output_tokens":30},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"cache_write_input_tokens":100,"output_tokens":120,"reasoning_output_tokens":30}}}}),
+            // Compaction event with embedded latest_token_usage_record
+            serde_json::json!({"timestamp":"2026-10-01T10:00:05Z","type":"compacted","payload":{"compaction_response_id":"resp_cmp_1","latest_token_usage_record":{"response_id":"resp_cmp_1","usage":{"input_tokens":300,"cached_input_tokens":50,"output_tokens":40}}}}),
+            // Duplicate top-level token_usage_record for same compaction_response_id (must dedupe)
+            serde_json::json!({"timestamp":"2026-10-01T10:00:05Z","type":"token_usage_record","payload":{"response_id":"resp_cmp_1","usage":{"input_tokens":300,"cached_input_tokens":50,"output_tokens":40}}}),
+            // Hybrid turn 2: token_count first, then matching token_usage_record (upgrades message_id without duplicating)
+            serde_json::json!({"timestamp":"2026-10-01T10:00:08Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1200,"cached_input_tokens":450,"cache_write_input_tokens":100,"output_tokens":170,"reasoning_output_tokens":40},"last_token_usage":{"input_tokens":200,"cached_input_tokens":50,"output_tokens":50,"reasoning_output_tokens":10}}}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:08Z","type":"token_usage_record","payload":{"response_id":"resp_2","usage":{"input_tokens":200,"cached_input_tokens":50,"output_tokens":50,"reasoning_output_tokens":10}}}),
+        ] {
+            writeln!(file, "{line}").unwrap();
+        }
+
+        let path = rollout_path.to_string_lossy().to_string();
+        let data = parse_codex_session_file(&make_codex_session(
+            "codex::hybrid-1",
+            "app",
+            vec![path],
+        ));
+
+        assert_eq!(data.meta.topic.as_deref(), Some("Refactor gateway routing"));
+        assert_eq!(data.meta.models, vec!["gpt-5.4-codex".to_string()]);
+        assert_eq!(data.requests.len(), 3);
+
+        // Turn 1: 1000 total input - 400 cache_read - 100 cache_write = 500 uncached input
+        assert_eq!(
+            data.requests[0].message_id,
+            "codex:codex::hybrid-1:resp:resp_1"
+        );
+        assert_eq!(data.requests[0].input_tokens, 500);
+        assert_eq!(data.requests[0].cache_read_tokens, 400);
+        assert_eq!(data.requests[0].cache_create_tokens, 100);
+        assert_eq!(data.requests[0].output_tokens, 120);
+        assert_eq!(data.requests[0].reasoning_tokens, 30);
+
+        // Compaction: 300 - 50 = 250 input, 50 cache_read, 40 output
+        assert!(data.requests[1].message_id.ends_with(":resp:resp_cmp_1"));
+        assert_eq!(data.requests[1].input_tokens, 250);
+        assert_eq!(data.requests[1].cache_read_tokens, 50);
+        assert_eq!(data.requests[1].output_tokens, 40);
+
+        // Turn 2: upgraded message_id, 200 - 50 = 150 input, 50 cache_read, 50 output
+        assert!(data.requests[2].message_id.ends_with(":resp:resp_2"));
+        assert_eq!(data.requests[2].input_tokens, 150);
+        assert_eq!(data.requests[2].cache_read_tokens, 50);
+        assert_eq!(data.requests[2].output_tokens, 50);
+    }
+
+    #[test]
+    fn test_parse_codex_zst_rollout_and_input_text_prompt() {
+        let temp = tempdir().unwrap();
+        let dir = temp.path().join("sessions/2026/10/01");
+        fs::create_dir_all(&dir).unwrap();
+        let zst_path = dir.join("rollout-zst-1.jsonl.zst");
+
+        let lines = [
+            serde_json::json!({"timestamp":"2026-10-01T10:00:00Z","type":"session_meta","payload":{"id":"zst-1","cwd":"/work/zstproj"}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Inspect compressed rollout"}]}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:02Z","type":"turn_context","payload":{"model":"gpt-5.4"}}),
+            serde_json::json!({"timestamp":"2026-10-01T10:00:03Z","type":"token_usage_record","payload":{"response_id":"resp_zst","usage":{"input_tokens":80,"cached_input_tokens":20,"output_tokens":15}}}),
+        ];
+        let payload = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let compressed = zstd::stream::encode_all(payload.as_bytes(), 3).unwrap();
+        fs::write(&zst_path, compressed).unwrap();
+
+        let sessions = collect_codex_session_files(&temp.path().join("sessions"));
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "codex::zst-1");
+
+        let data = parse_codex_session_file(&sessions[0]);
+        assert_eq!(data.meta.topic.as_deref(), Some("Inspect compressed rollout"));
+        assert_eq!(data.requests.len(), 1);
+        assert_eq!(data.requests[0].input_tokens, 60);
+        assert_eq!(data.requests[0].cache_read_tokens, 20);
+        assert_eq!(data.requests[0].output_tokens, 15);
     }
 }
