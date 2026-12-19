@@ -5,7 +5,7 @@
   <p><strong>从菜单栏到桌面工作区，集中查看 AI 编程用量、额度与性能</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/platform-macOS-lightgrey" alt="Platform">
+    <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey" alt="Platform">
     <img src="https://img.shields.io/badge/stack-Vue%203%20%2B%20Tauri%202-blue" alt="Stack">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
   </p>
@@ -15,39 +15,48 @@
   </p>
 </div>
 
-UsageMeter 是一款 macOS 本地优先应用，用来了解 AI 编程工具消耗了多少 Token、请求、缓存与费用。日常从菜单栏查看近期用量和额度压力，需要追查某次峰值、项目、会话或请求时，再打开完整桌面工作区。
+UsageMeter 是一款本地优先的桌面与菜单栏应用，用来集中查看 AI 编程工具消耗了多少 Token、请求、缓存、费用与推理性能。日常在**菜单栏小屏**一眼掌握近期消耗与额度压力；需要追查某次峰值、项目、会话、单条请求或管理网关路由时，再一键展开**完整桌面工作区**。
 
-本地历史提供统计基线，可选代理采集补充实时性能与来源归因，Rust 后端统一对账与聚合。只查看本地用量时，可以直接使用扫描功能，无需先配置网关或接管工具。
+本地历史提供开箱即用的统计基线（含本地耗时与速率估算），可选代理采集与本地网关补充实时性能、HTTP 状态与来源归因，Rust 后端统一对账与聚合。只查看本地用量时，无需配置网关或接管任何工具。
 
-## v0.12.1 新变化
+## 核心亮点
 
-- **工作树项目归属**：改进工作树和历史项目路径的识别。
-- **Linux 发布支持**：新增 CI、发布流程和平台专用密钥存储。
-- **代理、网关、WebDAV 同步、定价与汇率处理更可靠**。
-- **移除 Cursor 集成**：不再提供账户同步、额度查询、本地用量导入及相关统计。
+- **菜单栏小屏 + 桌面大屏双形态**：`420 × 560` 轻量菜单栏面板随看随藏，桌面主窗口提供多维分析、请求明细、项目归属、深度活动与网关管理。
+- **主流 AI 编程工具新版格式适配**：支持 Codex（`token_usage_record` / `compacted` / `.jsonl.zst` 压缩归档 / `cache_write_input_tokens`）、Claude Code（`CLAUDE_CONFIG_DIR` / `fork-context-ref` / `/cd` 迁移 / 5m+1h 缓存创建细分）、Gemini CLI（增量 JSONL `$set`/`$rewindTo`/`$patch` 与 `GEMINI_CLI_HOME`）、OpenCode v2 迁移感知等 14 类本地数据源。
+- **本地首字与速率估算**：无需开启代理即可从 Codex `task_complete` 提取精确 TTFT 与解码速率，并从 Claude Code / Gemini CLI / OpenCode 本地日志估算耗时与输出速率下限；同时存在代理记录时自动以代理实测优先。
+- **多 Key 本地 API 网关**：原生支持 OpenAI Chat Completions、OpenAI Responses（含 `/v1/responses/compact`）、Anthropic Messages（兼容 `x-api-key` 与 `Authorization: Bearer`）和 Gemini GenerateContent；支持多上游 Key 调度、熔断与基于 `Retry-After` / `529` 的故障转移。
+- **工作树项目归属与跨平台支持**：准确识别 Git 工作树与历史项目路径，支持 macOS 与 Linux 发布版（及 Windows WSL 被动扫描）。
 
-具体修复与发布内容见[双语更新记录](CHANGELOG.md)。
+具体修复与历史发布内容见[双语更新记录](CHANGELOG.md)。
 
-## 截图
+## 界面预览
 
-以下截图由当前界面使用虚构演示数据生成，不包含真实账户、会话、项目路径或凭据。深度活动图展示主动启用全文档位后的界面。 快速面板图为中文，其余截图为对应语言。
+以下截图均由当前界面使用虚构演示数据生成，不包含真实账户、会话、项目路径或凭据。
+
+### 菜单栏快速面板（小屏）
+
+| 小屏概览 · 窗口指标与限额压力 | 小屏统计 · 月度活跃热力图 |
+| :---: | :---: |
+| <img src="assets/screenshots/zh-CN/quick-overview.png" alt="小屏概览" width="380"> | <img src="assets/screenshots/zh-CN/quick-statistics.png" alt="小屏统计" width="380"> |
+
+### 桌面主工作区
 
 ![桌面概览](assets/screenshots/zh-CN/desktop-overview.png)
 
 <details>
-<summary>查看快速面板、分析、请求、会话、项目、活动与分享截图</summary>
+<summary>展开查看全部页面截图（分析、本地网关、请求明细、会话、项目、深度活动、分享海报）</summary>
 
-| 快速面板 | 分享面板与海报 |
+| 分析 · 深色主题 | 本地 API 网关 |
 | :---: | :---: |
-| ![快速面板](assets/screenshots/zh-CN/quick-overview.png) | ![分享面板与海报](assets/screenshots/zh-CN/share-editor.png) |
+| ![分析 · 深色主题](assets/screenshots/zh-CN/desktop-analytics.png) | ![本地 API 网关](assets/screenshots/zh-CN/desktop-gateway.png) |
 
-| 分析 · 深色主题 | 请求明细 |
+| 请求明细 | 会话列表 |
 | :---: | :---: |
-| ![分析 · 深色主题](assets/screenshots/zh-CN/desktop-analytics.png) | ![请求明细](assets/screenshots/zh-CN/desktop-requests.png) |
+| ![请求明细](assets/screenshots/zh-CN/desktop-requests.png) | ![会话列表](assets/screenshots/zh-CN/desktop-sessions.png) |
 
-| 会话列表 | 项目统计 |
+| 项目统计 | 分享面板与海报 |
 | :---: | :---: |
-| ![会话列表](assets/screenshots/zh-CN/desktop-sessions.png) | ![项目统计](assets/screenshots/zh-CN/desktop-projects.png) |
+| ![项目统计](assets/screenshots/zh-CN/desktop-projects.png) | ![分享面板与海报](assets/screenshots/zh-CN/share-editor.png) |
 
 ![深度活动](assets/screenshots/zh-CN/desktop-activity.png)
 
@@ -113,12 +122,12 @@ UsageMeter 是一款 macOS 本地优先应用，用来了解 AI 编程工具消�
 
 | 协议 | 原生 API |
 | --- | --- |
-| OpenAI Chat Completions | `/v1/chat/completions` |
-| OpenAI Responses | `/v1/responses` |
-| Anthropic Messages | `/v1/messages` |
-| Gemini GenerateContent | GenerateContent 及其流式接口 |
+| OpenAI Chat Completions | `/v1/chat/completions`、`/chat/completions` |
+| OpenAI Responses | `/v1/responses`、`/responses`、`/v1/responses/compact` |
+| Anthropic Messages | `/v1/messages`、`/messages`（支持 `x-api-key` 与 `Authorization: Bearer`） |
+| Gemini GenerateContent | `/v1` 与 `/v1beta` GenerateContent 及其流式接口 |
 
-网关使用公开 HTTPS 上游，保留所选协议及流式响应，记录可获得的用量与运行时指标，并支持上游模型发现和可用性探测。每个配置保存一个上游凭据和一个本地客户端 Key，支持替换凭据及撤销/重新生成本地 Key。手动网关接入与工具配置接管分别管理。
+网关使用公开 HTTPS 上游，保留所选协议及流式响应，记录可获得的用量与运行时指标，并支持上游模型发现和可用性探测。支持多上游 Key 调度（优先级故障转移 / 轮询 / 权重 / 随机）、熔断与基于 `Retry-After` 及 Anthropic `529` 的冷却切换，以及多本地客户端 Key 管理（支持替换、撤销与重新生成）。手动网关接入与工具配置接管分别管理。
 
 客户端标签仅用于标记调用方；例如填写 `Cursor` 只是通用网关示例，不会启用内置的 Cursor 集成。
 
@@ -135,7 +144,7 @@ UsageMeter 是一款 macOS 本地优先应用，用来了解 AI 编程工具消�
 1. 从 [Releases](https://github.com/smileslove/UsageMeter/releases) 下载构建版本，安装并启动。当前正式体验以 macOS 为主，要求 macOS 11 或更高版本。
 2. 点击菜单栏图标。应用从工具专属路径发现受支持的本地历史；可在**设置**查看扫描路径，DeepSeek Harness 支持自定义会话根目录。
 3. 选择时间窗口，通过来源/工具筛选收窄范围。从面板工具栏打开桌面主窗口，查看完整分析与请求明细。
-4. 需要 TTFT、HTTP 状态或实时来源归因时，配置可选代理采集或网关。额度卡片需要检测到相应凭据，或配置中转查询。
+4. 本地日志已支持 Codex 精确 TTFT/速率及 Claude Code / Gemini CLI / OpenCode 耗时与速率下限估算；如需全量实时 TTFT、HTTP 状态或来源归因，可按需开启代理采集或本地网关。额度卡片需要检测到相应凭据，或配置中转查询。
 5. 深度活动需在桌面**设置**选择索引档位。
 
 部分功能只在检测到相应凭据或数据后出现。设置中提供 Windows 场景的 WSL 被动扫描，但不代表其发版支持与 macOS 完全一致。

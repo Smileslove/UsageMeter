@@ -5,7 +5,7 @@
   <p><strong>AI coding usage, quotas, and performance — from the menu bar to a full desktop workspace</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/platform-macOS-lightgrey" alt="Platform">
+    <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey" alt="Platform">
     <img src="https://img.shields.io/badge/stack-Vue%203%20%2B%20Tauri%202-blue" alt="Stack">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
   </p>
@@ -15,39 +15,48 @@
   </p>
 </div>
 
-UsageMeter is a local-first macOS app for understanding how your AI coding tools use tokens, requests, cache, and money. Check recent usage and quota pressure from the menu bar, then open the desktop workspace to investigate a trend, a project, a session, or an individual request.
+UsageMeter is a local-first menu bar and desktop app for understanding how your AI coding tools consume tokens, requests, cache, money, and inference speed. Check recent usage and quota pressure at a glance in the **compact menu bar panel**, then expand the **full desktop workspace** whenever you need to investigate a spike, a project, a session, an individual request, or gateway routing.
 
-Local history provides the baseline. Optional proxy capture adds live performance and source attribution, and the Rust backend reconciles both into one set of statistics. You can start with local scanning without configuring an API gateway or taking over a tool.
+Local history provides an out-of-the-box baseline (including local duration and speed estimation). Optional proxy capture and the local API gateway add live runtime metrics, HTTP status codes, and source attribution, while the Rust backend reconciles both into one unified ledger. You can start with local scanning immediately—no gateway setup or tool takeover required.
 
-## What's New in v0.12.1
+## Highlights
 
-- **Worktree project attribution** with improved recognition of historical project paths.
-- **Linux release support** with CI, publishing workflows, and platform-specific secret storage.
-- **More reliable proxy, gateway, WebDAV sync, pricing, and currency handling.**
-- **Cursor integration removed** from account sync, quota queries, local usage import, and related statistics.
+- **Menu Bar Quick Panel + Desktop Workspace**: A `420 × 560` quick panel stays unobtrusive beside your editor, paired with a full desktop workspace for multi-dimensional analytics, request exploration, project attribution, deep activity, and gateway management.
+- **Up-to-Date Local Format Compatibility**: Supports 14 local sources including modern Codex (`token_usage_record`, `compacted`, `.jsonl.zst` archives, `cache_write_input_tokens`), Claude Code (`CLAUDE_CONFIG_DIR`, `fork-context-ref`, `/cd` relocations, 5m/1h `cache_creation` breakdown), Gemini CLI (append-only JSONL `$set`/`$rewindTo`/`$patch` & `GEMINI_CLI_HOME`), and OpenCode v2 migration state.
+- **Local TTFT & Output Speed Estimation**: Extracts exact TTFT and decode speed from Codex `task_complete` events and estimates request duration and output-speed floors from Claude Code, Gemini CLI, and OpenCode logs without requiring a proxy; live proxy measurements automatically take precedence when present.
+- **Multi-Key Local API Gateway**: Native support for OpenAI Chat Completions, OpenAI Responses (including `/v1/responses/compact`), Anthropic Messages (`x-api-key` and `Authorization: Bearer`), and Gemini GenerateContent (`/v1` & `/v1beta`), with multi-key dispatch strategies, circuit breaking, Anthropic `529` failover, and `Retry-After`-aware cooldowns.
+- **Worktree Attribution & Cross-Platform Builds**: Accurate Git worktree and historical project attribution, with macOS and Linux release builds (plus Windows WSL passive scanning).
 
-See the [bilingual changelog](CHANGELOG.md) for fixes and release details.
+See the [bilingual changelog](CHANGELOG.md) for full release history and fixes.
 
 ## Screenshots
 
-These screenshots use synthetic demo data in the current UI, with no real accounts, sessions, project paths, or credentials. The activity screenshot shows the opt-in full-text mode.The quick-panel screenshot is in Simplified Chinese; the other screenshots are in English.
+These screenshots use synthetic demo data in the current UI, with no real accounts, sessions, project paths, or credentials.
+
+### Menu Bar Quick Panel
+
+| Quick Overview · Metrics & Quota Pressure | Quick Statistics · Monthly Activity Heatmap |
+| :---: | :---: |
+| <img src="assets/screenshots/en-US/quick-overview.png" alt="Quick Overview" width="380"> | <img src="assets/screenshots/en-US/quick-statistics.png" alt="Quick Statistics" width="380"> |
+
+### Desktop Workspace
 
 ![Desktop overview](assets/screenshots/en-US/desktop-overview.png)
 
 <details>
-<summary>View the quick panel, analytics, requests, sessions, projects, activity, and sharing</summary>
+<summary>View all desktop & sharing screenshots (Analytics, Local Gateway, Requests, Sessions, Projects, Deep Activity, Share Poster)</summary>
 
-| Quick panel (Simplified Chinese) | Share editor and poster |
+| Analytics · dark theme | Local API Gateway |
 | :---: | :---: |
-| ![Quick panel (Simplified Chinese)](assets/screenshots/zh-CN/quick-overview.png) | ![Share editor and poster](assets/screenshots/en-US/share-editor.png) |
+| ![Analytics · dark theme](assets/screenshots/en-US/desktop-analytics.png) | ![Local API Gateway](assets/screenshots/en-US/desktop-gateway.png) |
 
-| Analytics · dark theme | Request explorer |
+| Request explorer | Sessions |
 | :---: | :---: |
-| ![Analytics · dark theme](assets/screenshots/en-US/desktop-analytics.png) | ![Request explorer](assets/screenshots/en-US/desktop-requests.png) |
+| ![Request explorer](assets/screenshots/en-US/desktop-requests.png) | ![Sessions](assets/screenshots/en-US/desktop-sessions.png) |
 
-| Sessions | Projects |
+| Projects | Share editor and poster |
 | :---: | :---: |
-| ![Sessions](assets/screenshots/en-US/desktop-sessions.png) | ![Projects](assets/screenshots/en-US/desktop-projects.png) |
+| ![Projects](assets/screenshots/en-US/desktop-projects.png) | ![Share editor and poster](assets/screenshots/en-US/share-editor.png) |
 
 ![Deep activity](assets/screenshots/en-US/desktop-activity.png)
 
@@ -113,12 +122,12 @@ Create a profile, save its upstream credential, and connect a client using the p
 
 | Protocol | Native API |
 | --- | --- |
-| OpenAI Chat Completions | `/v1/chat/completions` |
-| OpenAI Responses | `/v1/responses` |
-| Anthropic Messages | `/v1/messages` |
-| Gemini GenerateContent | GenerateContent and streaming GenerateContent |
+| OpenAI Chat Completions | `/v1/chat/completions`, `/chat/completions` |
+| OpenAI Responses | `/v1/responses`, `/responses`, `/v1/responses/compact` |
+| Anthropic Messages | `/v1/messages`, `/messages` (`x-api-key` and `Authorization: Bearer`) |
+| Gemini GenerateContent | `/v1` and `/v1beta` GenerateContent and streaming endpoints |
 
-Profiles use public HTTPS upstreams. The gateway preserves the selected protocol and streaming responses, records supported usage and runtime metrics, and provides upstream model discovery and availability probes. Each profile has one saved upstream credential and one local client key; credentials can be replaced and local keys revoked/regenerated. Manual gateway routing and tool configuration takeover are separate controls.
+Profiles use public HTTPS upstreams. The gateway preserves the selected protocol and streaming responses, records supported usage and runtime metrics, and provides upstream model discovery and availability probes. It supports multi-key upstream dispatch (priority failover, round-robin, weighted, random), circuit breaking with `Retry-After` and Anthropic `529` failover, and multiple managed local keys (with replacement, revocation, and regeneration). Manual gateway routing and tool configuration takeover are separate controls.
 
 Client labels are caller metadata only; a label such as `Cursor` is a generic gateway example and does not enable a built-in Cursor integration.
 
@@ -135,7 +144,7 @@ Client labels are caller metadata only; a label such as `Cursor` is a generic ga
 1. Download a build from [Releases](https://github.com/smileslove/UsageMeter/releases), install it, and open UsageMeter. The supported release experience is macOS-first; macOS 11 or later is required.
 2. Click the menu bar icon. Supported local histories are discovered from their tool-specific locations. Open **Settings** to inspect scan paths; DeepSeek Harness can use a custom session root.
 3. Choose a time window and use the source/tool filters to narrow the view. Open the desktop window from the panel's toolbar for full analytics and request exploration.
-4. If you need TTFT, HTTP status, or live source attribution, configure optional proxy capture or a gateway profile. Quota cards require the corresponding detected credentials or a configured relay query.
+4. Local logs already provide exact TTFT/speed for Codex and duration/speed-floor estimates for Claude Code, Gemini CLI, and OpenCode. If you need live TTFT across all tools, HTTP status codes, or real-time source attribution, configure optional proxy capture or a gateway profile. Quota cards require the corresponding detected credentials or a configured relay query.
 5. For deep activity, enable the desired indexing level in desktop **Settings**.
 
 Some features appear only when their credentials or data exist. Windows-specific WSL passive scanning is available in settings, but it does not imply the same release support as macOS.
