@@ -22,6 +22,7 @@ mod sync;
 #[cfg(test)]
 mod test_support;
 mod tool_catalog;
+mod tray_status;
 mod unified_usage;
 mod utils;
 

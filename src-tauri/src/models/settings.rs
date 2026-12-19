@@ -1080,6 +1080,37 @@ pub struct AppSettings {
     /// 深度事件索引保留天数（结构化事件默认 90 天）。
     #[serde(default = "default_deep_index_retention_days")]
     pub deep_index_retention_days: i64,
+    /// 菜单栏数值直显与终端 Statusline 快照配置。
+    #[serde(default)]
+    pub tray_display: TrayDisplaySettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayDisplaySettings {
+    /// 菜单栏显示模式："icon_only" | "cost" | "tokens" | "compact"
+    #[serde(default = "default_tray_display_mode")]
+    pub mode: String,
+    /// 是否向 ~/.usagemeter/status.json 写入终端 Statusline 只读快照。
+    #[serde(default = "default_status_file_enabled")]
+    pub write_status_file: bool,
+}
+
+pub fn default_tray_display_mode() -> String {
+    "icon_only".to_string()
+}
+
+pub fn default_status_file_enabled() -> bool {
+    true
+}
+
+impl Default for TrayDisplaySettings {
+    fn default() -> Self {
+        Self {
+            mode: default_tray_display_mode(),
+            write_status_file: default_status_file_enabled(),
+        }
+    }
 }
 
 /// WSL 被动扫描设置（仅在 Windows 上生效）。
@@ -1305,6 +1336,7 @@ impl Default for AppSettings {
             deepseek_harness_session_root: None,
             deep_index_level: default_deep_index_level(),
             deep_index_retention_days: default_deep_index_retention_days(),
+            tray_display: TrayDisplaySettings::default(),
         }
     }
 }

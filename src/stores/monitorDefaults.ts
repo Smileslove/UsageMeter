@@ -55,7 +55,8 @@ export function createDefaultSettings(): AppSettings {
     sync: createDefaultSync(), networkProxy: createDefaultNetworkProxy(), autoCheckUpdate: true, skippedUpdateVersion: '',
     wslScan: createDefaultWslScan(),
     deepseekHarnessSessionRoot: null,
-    deepIndexLevel: 'off', deepIndexRetentionDays: 90
+    deepIndexLevel: 'off', deepIndexRetentionDays: 90,
+    trayDisplay: { mode: 'icon_only', writeStatusFile: true }
   }
 }
 

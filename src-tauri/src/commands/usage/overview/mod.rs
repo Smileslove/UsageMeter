@@ -23,12 +23,14 @@ pub async fn refresh_usage_bundle(
     settings: AppSettings,
     _proxy_state: tauri::State<'_, ProxyState>,
 ) -> Result<UsageRefreshBundle, String> {
-    spawn_background_local_usage_sync(app);
+    spawn_background_local_usage_sync(app.clone());
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    refresh_usage_bundle_no_sync(&settings, now).await
+    let bundle = refresh_usage_bundle_no_sync(&settings, now).await?;
+    crate::tray_status::sync_tray_and_status_from_bundle(&app, &settings, &bundle);
+    Ok(bundle)
 }
 
 pub(crate) async fn get_overview_breakdown_no_sync(

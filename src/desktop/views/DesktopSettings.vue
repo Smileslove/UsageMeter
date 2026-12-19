@@ -25,6 +25,7 @@ import SyncSettingsPanel from '../../components/settings/SyncSettingsPanel.vue'
 import ProxyControlPanel from '../../components/settings/ProxyControlPanel.vue'
 import CcSwitchCompatPanel from '../../components/settings/CcSwitchCompatPanel.vue'
 import ConfirmDialog from '../../components/settings/ConfirmDialog.vue'
+import TrayStatusPanel from '../../components/settings/TrayStatusPanel.vue'
 import ThemeSelector from '../../components/ThemeSelector.vue'
 import ApiSourceList from '../../components/ApiSourceList.vue'
 import ModelPricingSettings from '../../components/ModelPricingSettings.vue'
@@ -233,6 +234,7 @@ const confirmQuit = async () => {
         <h3 class="px-1 text-xs font-semibold uppercase tracking-wider text-[var(--theme-text-tertiary)]">{{ t(locale, 'desktop.settings.sectionAppearance') }}</h3>
         <p class="px-1 text-xs leading-relaxed text-[var(--theme-text-quaternary)]">{{ t(locale, 'desktop.settings.sectionAppearanceDesc') }}</p>
         <ThemeSelector />
+        <TrayStatusPanel />
       </section>
 
       <!-- 数据源 -->

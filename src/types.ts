@@ -200,6 +200,13 @@ export interface RemoteSyncDevice {
   updatedAt: number
 }
 
+export type TrayDisplayMode = 'icon_only' | 'cost' | 'tokens' | 'compact'
+
+export interface TrayDisplaySettings {
+  mode: TrayDisplayMode
+  writeStatusFile: boolean
+}
+
 export interface AppSettings {
   locale: AppLocale
   timezone: string
@@ -223,6 +230,7 @@ export interface AppSettings {
   deepseekHarnessSessionRoot: string | null // 可选的 Harness 会话根目录
   deepIndexLevel: string                // 深度索引级别：'off' | 'structured' | 'fulltext' | 'ondemand'
   deepIndexRetentionDays: number        // 深度索引保留期限（天，默认 90）
+  trayDisplay?: TrayDisplaySettings     // 菜单栏数值直显与终端 Statusline 快照配置
 }
 
 export type DayBoundaryMode = AppSettings['dayBoundaryMode']
