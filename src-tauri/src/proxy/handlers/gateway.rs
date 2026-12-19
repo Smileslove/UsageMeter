@@ -14,8 +14,8 @@ use super::super::request_common::{
 };
 use super::super::types::{ProxyState, RequestContext};
 use crate::gateway::{
-    report_upstream_outcome, select_upstream_key, select_upstream_key_excluding, validate_profile,
-    UpstreamOutcome,
+    report_upstream_outcome, report_upstream_outcome_with_retry_after, select_upstream_key,
+    select_upstream_key_excluding, validate_profile, UpstreamOutcome,
 };
 use crate::models::{
     AppSettings, GatewayAuthMode, GatewayDispatchStrategy, GatewayProfile, GatewayProtocol,
@@ -218,7 +218,9 @@ fn validate_body_fields(protocol: GatewayProtocol, body: &[u8]) -> Result<(), Ga
                 && (json.get("messages").is_some() || json.get("stream").is_some())
         }
         GatewayProtocol::OpenAiResponses => {
-            json.get("input").is_some() || json.get("model").is_some()
+            json.get("input").is_some()
+                || json.get("model").is_some()
+                || json.get("previous_response_id").is_some()
         }
         GatewayProtocol::GeminiGenerateContent => json.get("contents").is_some(),
     };
@@ -342,7 +344,10 @@ fn split_gateway_path(path: &str) -> Result<(String, String), GatewayRouteError>
 
 fn gemini_path_matches(path: &str) -> bool {
     let path = path.split_once('?').map(|(path, _)| path).unwrap_or(path);
-    let Some(models) = path.strip_prefix("/v1beta/models/") else {
+    let Some(models) = path
+        .strip_prefix("/v1beta/models/")
+        .or_else(|| path.strip_prefix("/v1/models/"))
+    else {
         return false;
     };
     let Some((model, action)) = models.rsplit_once(':') else {
@@ -365,17 +370,29 @@ fn mode_for_profile(
 
     match profile.protocol {
         GatewayProtocol::OpenAiChatCompletions
-            if *method == Method::POST && path == "/v1/chat/completions" =>
+            if *method == Method::POST
+                && matches!(path, "/v1/chat/completions" | "/chat/completions") =>
         {
             Ok(GatewayForwardMode::OpenAiUsage)
         }
-        GatewayProtocol::OpenAiResponses if *method == Method::POST && path == "/v1/responses" => {
+        GatewayProtocol::OpenAiResponses
+            if *method == Method::POST
+                && matches!(
+                    path,
+                    "/v1/responses"
+                        | "/responses"
+                        | "/v1/responses/compact"
+                        | "/responses/compact"
+                ) =>
+        {
             Ok(GatewayForwardMode::OpenAiUsage)
         }
         GatewayProtocol::OpenAiChatCompletions | GatewayProtocol::OpenAiResponses => {
             Ok(GatewayForwardMode::OpenAiPassthrough)
         }
-        GatewayProtocol::AnthropicMessages if *method == Method::POST && path == "/v1/messages" => {
+        GatewayProtocol::AnthropicMessages
+            if *method == Method::POST && matches!(path, "/v1/messages" | "/messages") =>
+        {
             Ok(GatewayForwardMode::AnthropicUsage)
         }
         GatewayProtocol::AnthropicMessages => Ok(GatewayForwardMode::AnthropicPassthrough),
@@ -495,7 +512,10 @@ fn incoming_local_key<'a>(
         }
         GatewayProtocol::AnthropicMessages => headers
             .get("x-api-key")
-            .and_then(|value| value.to_str().ok()),
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .or_else(|| bearer_token(headers.get(AUTHORIZATION))),
         GatewayProtocol::GeminiGenerateContent => headers
             .get("x-goog-api-key")
             .and_then(|value| value.to_str().ok())
@@ -607,6 +627,18 @@ impl GatewayAttemptResult {
         }
     }
 
+    fn retry_after(&self) -> Option<Duration> {
+        let Self::Response { headers, .. } = self else {
+            return None;
+        };
+        headers.iter().find_map(|(name, value)| {
+            if !name.eq_ignore_ascii_case("retry-after") {
+                return None;
+            }
+            value.trim().parse::<u64>().ok().map(Duration::from_secs)
+        })
+    }
+
     #[allow(dead_code)]
     fn should_failover(&self) -> bool {
         match self {
@@ -636,7 +668,8 @@ impl GatewayAttemptResult {
 
 #[allow(dead_code)]
 fn should_failover_status(status_code: u16, retryable_before_response: bool) -> bool {
-    retryable_before_response && matches!(status_code, 401 | 402 | 429 | 500 | 502 | 503 | 504)
+    retryable_before_response
+        && matches!(status_code, 401 | 402 | 429 | 500 | 502 | 503 | 504 | 529)
 }
 
 fn build_gateway_response(
@@ -1237,7 +1270,12 @@ pub(crate) async fn handle_gateway_request(
                         )
                         .await;
                         let should_retry = attempt.should_failover();
-                        report_upstream_outcome(&route.profile.id, &key.id, attempt.outcome());
+                        report_upstream_outcome_with_retry_after(
+                            &route.profile.id,
+                            &key.id,
+                            attempt.outcome(),
+                            attempt.retry_after(),
+                        );
                         if !should_retry {
                             break attempt;
                         }
@@ -1298,7 +1336,12 @@ pub(crate) async fn handle_gateway_request(
             && route.profile.dispatch_strategy == GatewayDispatchStrategy::PriorityFailover
             && route.mode.captures_usage())
     }) {
-        report_upstream_outcome(&route.profile.id, key_id, result.outcome());
+        report_upstream_outcome_with_retry_after(
+            &route.profile.id,
+            key_id,
+            result.outcome(),
+            result.retry_after(),
+        );
     }
 
     let response = result.into_response();
@@ -1893,5 +1936,73 @@ mod tests {
         assert!(matches!(result, Err(GatewayRouteError::BodyReadTimeout)));
         // The timeout must actually fire rather than returning early.
         assert!(started.elapsed() >= Duration::from_millis(80));
+    }
+
+    #[test]
+    fn supports_responses_compact_short_paths_and_gemini_v1_usage_routes() {
+        let cases = [
+            (
+                GatewayProtocol::OpenAiResponses,
+                "/gateway/codex/v1/responses/compact",
+                GatewayForwardMode::OpenAiUsage,
+            ),
+            (
+                GatewayProtocol::OpenAiResponses,
+                "/gateway/codex/responses/compact",
+                GatewayForwardMode::OpenAiUsage,
+            ),
+            (
+                GatewayProtocol::OpenAiResponses,
+                "/gateway/codex/responses",
+                GatewayForwardMode::OpenAiUsage,
+            ),
+            (
+                GatewayProtocol::OpenAiChatCompletions,
+                "/gateway/chat/chat/completions",
+                GatewayForwardMode::OpenAiUsage,
+            ),
+            (
+                GatewayProtocol::AnthropicMessages,
+                "/gateway/claude/messages",
+                GatewayForwardMode::AnthropicUsage,
+            ),
+            (
+                GatewayProtocol::GeminiGenerateContent,
+                "/gateway/gemini/v1/models/gemini-2.5-pro:streamGenerateContent",
+                GatewayForwardMode::GeminiUsage,
+            ),
+        ];
+
+        for (protocol, path, expected) in cases {
+            let id = path.split('/').nth(2).unwrap();
+            let route = resolve_route(path, &Method::POST, &settings(profile(id, protocol)))
+                .unwrap_or_else(|err| panic!("expected route for {path}, got {err:?}"));
+            assert_eq!(route.mode, expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn anthropic_gateway_accepts_bearer_local_key_and_fails_over_on_529() {
+        let anthropic = profile("claude", GatewayProtocol::AnthropicMessages);
+        let mut bearer_headers = hyper::HeaderMap::new();
+        bearer_headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_static("Bearer umg_local_token"),
+        );
+        assert_eq!(
+            incoming_local_key(&anthropic, &bearer_headers, None),
+            Some("umg_local_token")
+        );
+
+        assert!(should_failover_status(529, true));
+        assert!(!should_failover_status(529, false));
+
+        let attempt = GatewayAttemptResult::Response {
+            status_code: 429,
+            headers: vec![("Retry-After".to_string(), "45".to_string())],
+            body: full("rate limited"),
+            retryable_before_response: true,
+        };
+        assert_eq!(attempt.retry_after(), Some(Duration::from_secs(45)));
     }
 }

@@ -642,6 +642,15 @@ pub fn local_client_secret(key: &GatewayLocalKey) -> Option<&str> {
 /// transport/server failures require three consecutive failures. Rate limiting
 /// uses a short fixed cooldown so a busy key can rejoin rotation promptly.
 pub fn report_upstream_outcome(profile_id: &str, key_id: &str, outcome: UpstreamOutcome) {
+    report_upstream_outcome_with_retry_after(profile_id, key_id, outcome, None);
+}
+
+pub fn report_upstream_outcome_with_retry_after(
+    profile_id: &str,
+    key_id: &str,
+    outcome: UpstreamOutcome,
+    retry_after: Option<Duration>,
+) {
     let mut health = match KEY_HEALTH.lock() {
         Ok(health) => health,
         Err(_) => return,
@@ -668,7 +677,10 @@ pub fn report_upstream_outcome(profile_id: &str, key_id: &str, outcome: Upstream
             entry.consecutive_auth_failures = 0;
             entry.consecutive_failures = 0;
             entry.half_open_probe_in_flight = false;
-            entry.cooling_until = Some(Instant::now() + CIRCUIT_RATE_LIMIT_COOLDOWN);
+            let cooldown = retry_after
+                .map(|delay| delay.clamp(Duration::from_secs(5), CIRCUIT_MAX_COOLDOWN))
+                .unwrap_or(CIRCUIT_RATE_LIMIT_COOLDOWN);
+            entry.cooling_until = Some(Instant::now() + cooldown);
         }
         UpstreamOutcome::ServerError | UpstreamOutcome::TransportError => {
             entry.consecutive_auth_failures = 0;
